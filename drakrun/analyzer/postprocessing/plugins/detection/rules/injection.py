@@ -3,7 +3,7 @@ from typing import Dict, Optional, Set, Tuple
 
 from intervaltree import IntervalTree
 
-from ..context import current
+from .. import context
 from ..expr import f
 from ..models import Call, Finding, RegistryEvent, RegistryAction
 from ..registry import rule
@@ -120,10 +120,10 @@ class ProcessInjectionRule(BaseRule):
 
         self.reported_injections.add(finding_key)
 
-        source_proc = current.process_tree.get_process_for_evtid(
+        source_proc = context.process_tree.get_process_for_evtid(
             write_call.pid, write_call.raw.get("EventUID", 0)
         )
-        target_proc = current.process_tree.get_process_for_evtid(
+        target_proc = context.process_tree.get_process_for_evtid(
             target_pid, call.raw.get("EventUID", 0)
         )
 
@@ -142,9 +142,9 @@ class ProcessInjectionRule(BaseRule):
 
         # Mark processes as malicious
         if write_call.source_seqid:
-            current.mark_malicious(write_call.source_seqid)
+            context.mark_malicious(write_call.source_seqid)
         if call.target_seqid:
-            current.mark_malicious(call.target_seqid)
+            context.mark_malicious(call.target_seqid)
 
         return Finding(
             title=f"Process Injection: {source_name} -> {target_name}",
