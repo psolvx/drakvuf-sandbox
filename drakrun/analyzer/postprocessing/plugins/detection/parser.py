@@ -6,10 +6,10 @@ from typing import Any, Iterator, Optional, Union
 
 import msgspec
 
-from .models import Call, DllEvent, FileAction, FileEvent, NetworkAction, NetworkEvent
+from .models import Call, DllEvent, FileAction, FileEvent, NetworkAction, NetworkEvent, ProcessAction, ProcessEvent
 
 # Union type for all items to parse
-Item = Union[Call, FileEvent, NetworkEvent, DllEvent]
+Item = Union[Call, FileEvent, NetworkEvent, DllEvent, ProcessEvent]
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,9 @@ def parse_entry(line: bytes) -> Optional[Item]:
             case ("apimon", "dll_discovered"):
                 return msgspec.convert(raw, DllEvent)
 
+            case ("procmon", _):
+                return _parse_procmon(raw)
+
             case ("socketmon", _):
                 return _parse_socketmon(raw)
 
@@ -163,6 +166,34 @@ def _parse_filetracer(raw: dict) -> FileEvent:
     raw = _preprocess_dict(raw)
     raw["action"] = action
     return msgspec.convert(raw, FileEvent)
+
+
+def _parse_procmon(raw: dict) -> Optional[ProcessEvent]:
+    """Parse procmon entry for process creation events."""
+    method = raw.get("Method", "")
+
+    # Only parse process creation methods
+    if method not in ("NtCreateUserProcess", "NtCreateProcessEx"):
+        return None
+
+    raw = _preprocess_dict(raw)
+    raw["action"] = ProcessAction.CREATE
+    raw["source_pid"] = raw.get("PID", 0)
+
+    # Target PID is usually available as "NewPid" in procmon output
+    target_pid = raw.get("NewPid")
+    if target_pid is None:
+        target_pid = raw.get("target_pid", 0)
+    raw["target_pid"] = target_pid if target_pid is not None else 0
+
+    # Get and normalize command line
+    # Remove the \??\ prefix from NT paths
+    command_line = raw.get("CommandLine", "")
+    if command_line.startswith("\\??\\"):
+        command_line = command_line[4:]
+    raw["command_line"] = command_line
+
+    return msgspec.convert(raw, ProcessEvent)
 
 
 def parse_file(log_file: Union[str, Path]) -> Iterator[Item]:

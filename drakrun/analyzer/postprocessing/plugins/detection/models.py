@@ -24,6 +24,7 @@ class MemoryAction(StrEnum):
     WRITE = auto()
     READ = auto()
     PROTECT = auto()
+    MAP = auto()
 
 
 class ProcessAction(StrEnum):
@@ -138,16 +139,6 @@ class MemoryEvent(Event):
     protection: str = ""
 
 
-class ProcessEvent(Event):
-    """Process operation event."""
-
-    action: ProcessAction = ProcessAction.CREATE
-    source_pid: int = 0
-    target_pid: int = 0
-    target_process_name: str = ""
-    exit_status: Optional[int] = None
-
-
 class ThreadEvent(Event):
     """Thread operation event."""
 
@@ -166,6 +157,16 @@ class RegistryEvent(Event):
     value_name: str = ""
     value_type: str = ""
     value_data: str = ""
+
+
+class ProcessEvent(Event):
+    """Process operation event from procmon."""
+
+    action: ProcessAction = ProcessAction.CREATE
+    source_pid: int = 0
+    target_pid: int = 0
+    command_line: str = ""
+    exit_status: Optional[int] = None
 
 
 class FileEvent(Event):
