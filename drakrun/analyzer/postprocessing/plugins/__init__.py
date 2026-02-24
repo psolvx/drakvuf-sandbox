@@ -22,7 +22,7 @@ from .split_drakmon_log import split_drakmon_log
 
 POSTPROCESS_PLUGINS = [
     PostprocessPlugin(
-        function=split_drakmon_log, requires=["drakmon.log"], generates=[]
+        function=split_drakmon_log, requires=["drakmon.log"], generates=["apimon.log"]
     ),
     PostprocessPlugin(
         function=generate_wireshark_key_file,

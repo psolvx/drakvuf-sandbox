@@ -138,7 +138,7 @@ class DetectionEngine:
 
         for rule in self.rules:
             try:
-                results = rule.finalize(self.context)
+                results = rule.finalize(context)
                 if results:
                     self._process_results(results)
 
@@ -223,7 +223,7 @@ class DetectionEngine:
 
         for res in results:
             if isinstance(res, Finding):
-                self.context.findings.append(res)
+                context.findings.append(res)
                 findings_count += 1
                 logger.info(
                     f"Finding added: {res.title} (confidence: {res.confidence})"

@@ -76,7 +76,8 @@ class Event(msgspec.Struct, kw_only=True, omit_defaults=True):
     evtid: int = msgspec.field(name="EventUID", default=0)
     timestamp: str = msgspec.field(name="TimeStamp", default="")
     process_name: str = msgspec.field(name="ProcessName", default="")
-    caused_by: List[Item] = msgspec.field(default_factory=list)
+    # Store as dict to avoid msgspec union issues during parsing
+    caused_by: List[Dict[str, Any]] = msgspec.field(default_factory=list)
     source_pid: Optional[int] = None
     target_pid: Optional[int] = None
     target_tid: Optional[int] = None
@@ -229,7 +230,8 @@ class Finding(msgspec.Struct, kw_only=True, omit_defaults=True):
     target_seqid: Optional[int] = None
     evtid: Optional[int] = None
 
-    caused_by: List[Item] = msgspec.field(default_factory=list)
+    # Store as dict to avoid msgspec union issues
+    caused_by: List[Dict[str, Any]] = msgspec.field(default_factory=list)
 
 
 # Type alias for engine - must be after all event types are defined
