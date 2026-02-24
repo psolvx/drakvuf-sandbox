@@ -1,7 +1,6 @@
 from abc import ABC
 from typing import Any, Callable, List, Optional, Type, Union
 
-from ..context import AnalysisContext
 from ..expr import Condition
 from ..models import Finding
 
@@ -16,7 +15,7 @@ class BaseRule(ABC):
     # List[Tuple[Type, Condition | None]]
     _subscriptions: List[Any]
 
-    def finalize(self, context: AnalysisContext) -> Union[None, Finding, List[Finding]]:
+    def finalize(self) -> Union[None, Finding, List[Finding]]:
         return None
 
 

@@ -1,4 +1,3 @@
-from .context import AnalysisContext
 from .engine import DetectionEngine
 from .expr import Condition, f
 from .models import (
@@ -31,7 +30,6 @@ __all__ = [
     "BaseRule",
     # Engine
     "DetectionEngine",
-    "AnalysisContext",
     # Parser
     "LogParser",
     # Types
