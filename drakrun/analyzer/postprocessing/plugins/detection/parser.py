@@ -1,55 +1,184 @@
+"""Parser for DRAKVUF logs."""
+
 import logging
 from pathlib import Path
-from typing import Iterator, Optional, Union
+from typing import Any, Iterator, Optional, Union
+
 import msgspec
-from .models import Log, SystemCall, WinApiCall
+
+from .models import Call, DllEvent, FileAction, FileEvent, NetworkAction, NetworkEvent
+
+# Union type for all items to parse
+Item = Union[Call, FileEvent, NetworkEvent, DllEvent]
 
 logger = logging.getLogger(__name__)
 
 
-class LogParser:
-    def parse_entry(self, line: bytes) -> Optional[Log]:
-        """Parse a single JSON line into a Log object."""
-        try:
-            raw_dict = msgspec.json.decode(line)
-            raw_dict["raw"] = raw_dict.copy()
+def _convert_hex(obj: Any) -> Any:
+    """Recursively convert hex strings to int."""
+    if isinstance(obj, str):
+        if obj.startswith(("0x", "-0x")):
+            try:
+                return int(obj, 16)
+            except ValueError:
+                return obj
+        return obj
+    elif isinstance(obj, dict):
+        return {k: _convert_hex(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [_convert_hex(v) for v in obj]
+    return obj
 
-            match (raw_dict.get("Plugin"), raw_dict.get("Event")):
-                case ("syscall", _):
-                    return msgspec.convert(raw_dict, SystemCall)
 
-                case ("apimon", "api_called"):
-                    if isinstance(raw_dict.get("Arguments"), list):
-                        raw_dict["Arguments"] = dict(
-                            arg.split("=", 1) for arg in raw_dict["Arguments"]
-                        )
-                    return msgspec.convert(raw_dict, WinApiCall)
+def _preprocess_dict(raw: dict) -> dict:
+    """Preprocess a raw dict before msgspec.convert.
 
-                case _:
-                    return None
+    Handles:
+    - Hex strings -> int
+    - Arguments: list -> dict for apimon
+    - Syscalls Extra: extracts target_pid, target_tid, dereferenced values
+    """
+    # Convert hex strings to int for known hex fields
+    for key in ("EventUID", "ReturnValue"):
+        if key in raw and isinstance(raw[key], str):
+            raw[key] = int(raw[key], 16)
 
-        except msgspec.DecodeError as e:
-            logger.error(f"Failed to decode entry: {e}")
+    plugin = raw.get("Plugin", "")
+
+    # Handle apimon Arguments (list -> dict)
+    args = raw.get("Arguments")
+    if isinstance(args, list):
+        raw["Arguments"] = dict(arg.split("=", 1) for arg in args if "=" in arg)
+
+    # Convert hex strings in Arguments and Extra dicts recursively
+    for dict_key in ("Arguments", "Extra"):
+        if dict_key in raw and isinstance(raw[dict_key], dict):
+            raw[dict_key] = _convert_hex(raw[dict_key])
+
+    # Handle Extra field for syscall
+    if plugin == "syscall":
+        extra = raw.get("Extra", {})
+        dereferenced = {}
+        target_pid = None
+        target_tid = None
+
+        for key, value in extra.items():
+            if key.endswith("_PID"):
+                target_pid = value if isinstance(value, int) else _convert_hex(value)
+            elif key.endswith("_TID"):
+                target_tid = value if isinstance(value, int) else _convert_hex(value)
+            elif key.startswith("*"):
+                dereferenced[key[1:]] = value
+            else:
+                dereferenced[key] = value
+
+        if dereferenced:
+            raw["dereferenced"] = dereferenced
+        if target_pid is not None:
+            raw["target_pid"] = target_pid
+        if target_tid is not None:
+            raw["target_tid"] = target_tid
+
+    return raw
+
+
+_decoder = msgspec.json.Decoder()
+
+
+def parse_entry(line: bytes) -> Optional[Item]:
+    """Parse a single JSON line into a Call or Event object."""
+    try:
+        raw = _decoder.decode(line)
+        if not isinstance(raw, dict):
             return None
-        except Exception as e:
-            logger.error(f"Failed to parse entry: {e}")
-            return None
 
-    def parse_file(self, log_file: Union[str, Path]) -> Iterator[Log]:
-        """Parse a log file and yield Log objects."""
-        log_path = Path(log_file)
+        plugin = raw.get("Plugin", "")
+        event = raw.get("Event", "")
 
-        with log_path.open("rb") as f:
-            for line_no, line in enumerate(f, start=1):
-                try:
-                    line = line.strip()
-                    if not line:
-                        continue
+        raw = _preprocess_dict(raw)
 
-                    log_obj = self.parse_entry(line)
+        match (plugin, event):
+            case ("syscall", _):
+                return msgspec.convert(raw, Call)
 
-                    if log_obj is not None:
-                        yield log_obj
+            case ("apimon", "api_called"):
+                return msgspec.convert(raw, Call)
 
-                except Exception:
-                    logger.exception(f"Unexpected error at line {line_no} in {log_path}")
+            case ("apimon", "dll_discovered"):
+                return msgspec.convert(raw, DllEvent)
+
+            case ("socketmon", _):
+                return _parse_socketmon(raw)
+
+            case ("filetracer", _):
+                return _parse_filetracer(raw)
+
+            case _:
+                return None
+
+    except msgspec.DecodeError as e:
+        logger.error(f"Failed to decode entry: {e}")
+        return None
+    except Exception as e:
+        logger.error(f"Failed to parse entry: {e}")
+        return None
+
+
+def _parse_socketmon(raw: dict) -> Optional[NetworkEvent]:
+    """Parse socketmon entry."""
+    method = raw.get("Method", "")
+
+    if method == "DnsQueryEx":
+        action = NetworkAction.DNS_QUERY
+    elif "Tcp" in method:
+        action = NetworkAction.CONNECT
+    elif "Udp" in method:
+        action = NetworkAction.SEND
+    else:
+        return None
+
+    raw = _preprocess_dict(raw)
+    raw["action"] = action
+    return msgspec.convert(raw, NetworkEvent)
+
+
+_FILE_ACTION_MAP: dict[str, FileAction] = {
+    "NtCreateFile": FileAction.CREATE,
+    "NtOpenFile": FileAction.OPEN,
+    "NtReadFile": FileAction.READ,
+    "NtWriteFile": FileAction.WRITE,
+    "NtDeleteFile": FileAction.DELETE,
+    "NtQueryAttributesFile": FileAction.QUERY,
+    "NtQueryFullAttributesFile": FileAction.QUERY,
+    "NtQueryInformationFile": FileAction.QUERY,
+    "NtSetInformationFile": FileAction.MODIFY,
+}
+
+
+def _parse_filetracer(raw: dict) -> FileEvent:
+    """Parse filetracer entry."""
+    method = raw.get("Method", "")
+    action = _FILE_ACTION_MAP.get(method, FileAction.OPEN)
+
+    raw = _preprocess_dict(raw)
+    raw["action"] = action
+    return msgspec.convert(raw, FileEvent)
+
+
+def parse_file(log_file: Union[str, Path]) -> Iterator[Item]:
+    """Parse a log file and yield Call/Event objects."""
+    log_path = Path(log_file)
+
+    with log_path.open("rb") as f:
+        for line_no, line in enumerate(f, start=1):
+            try:
+                line = line.strip()
+                if not line:
+                    continue
+
+                item = parse_entry(line)
+                if item is not None:
+                    yield item
+
+            except Exception:
+                logger.exception(f"Unexpected error at line {line_no} in {log_path}")

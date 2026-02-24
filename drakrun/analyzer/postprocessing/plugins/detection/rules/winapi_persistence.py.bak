@@ -1,0 +1,220 @@
+"""Detection rules for Windows API persistence mechanisms (apimon events)."""
+
+import logging
+from typing import Optional, Set
+
+from ..expr import f
+from ..models import Call, Finding
+from ..registry import rule
+from .base import BaseRule, on
+
+logger = logging.getLogger(__name__)
+
+
+# @drakmon_rules.register
+class WinApiPersistenceRule(BaseRule):
+    """Detect persistence established via Windows APIs."""
+
+    def __init__(self):
+        # Track service creations by source process seqid
+        self.reported_services: Set[int] = set()
+        # Track scheduled tasks: (source_seqid, task_name)
+        self.reported_tasks: Set[tuple] = set()
+        # Track task files to avoid duplicates
+        self.reported_task_files: Set[str] = set()
+
+    @on(Call, f.method == "CreateServiceA")
+    @on(Call, f.method == "CreateServiceW")
+    def detect_service_creation(self, call: Call, context) -> Optional[Finding]:
+        """Detect service creation via Service Control Manager APIs."""
+        if call.source_seqid in self.reported_services:
+            return None
+        if call.source_seqid:
+            self.reported_services.add(call.source_seqid)
+
+        # Get process info
+        proc = (
+            context.process_tree.get_process(call.source_seqid)
+            if call.source_seqid
+            else None
+        )
+        proc_name = proc.procname if proc else "unknown"
+        pid = call.pid
+
+        # Extract service name from args dict
+        service_name = call.args.get("Arg1", "unknown")
+
+        return Finding(
+            source_seqid=call.source_seqid,
+            target_seqid=call.source_seqid,
+            evtid=call.evtid,
+            title="Service Created via SCM",
+            description=f"{proc_name} (PID {pid}) created service '{service_name}'",
+            confidence="medium",
+            method=call.method,
+            raw_entries=[],
+        )
+
+    @on(Call, f.method == "ITaskFolder::RegisterTaskDefinition")
+    def detect_scheduled_task_registration(
+        self, call: Call, context
+    ) -> Optional[Finding]:
+        """Detect scheduled task registration via COM API."""
+        # Get process info
+        proc = (
+            context.process_tree.get_process(call.source_seqid)
+            if call.source_seqid
+            else None
+        )
+        proc_name = proc.procname if proc else "unknown"
+        pid = call.pid
+
+        # Extract task name from args dict
+        # Format: Arg1="0x1fd9800a2c8:\"Schedule Maintenance Work\""
+        task_name = "unknown"
+        arg1 = call.args.get("Arg1", "")
+        if ":" in arg1:
+            parts = arg1.split(":", 1)
+            if len(parts) > 1:
+                task_name = parts[1].strip('"')
+
+        # Check for duplicate
+        task_key = (call.source_seqid, task_name)
+        if task_key in self.reported_tasks:
+            return None
+        self.reported_tasks.add(task_key)
+
+        # Find Task Scheduler service (svchost -s Schedule) as target
+        target_seqid = None
+        for p in context.process_tree.processes:
+            if "SVCHOST.EXE" in p.procname.upper():
+                # Check for -s Schedule in arguments
+                for i, arg in enumerate(p.args):
+                    arg_upper = arg.upper()
+                    if arg_upper in ("-S", "/S"):
+                        if i + 1 < len(p.args) and "SCHEDULE" in p.args[i + 1].upper():
+                            target_seqid = p.seqid
+                            break
+                    elif (
+                        arg_upper.startswith("-S") or arg_upper.startswith("/S")
+                    ) and "SCHEDULE" in arg_upper:
+                        target_seqid = p.seqid
+                        break
+                if target_seqid:
+                    break
+
+        return Finding(
+            source_seqid=call.source_seqid,
+            target_seqid=target_seqid,
+            evtid=call.evtid,
+            title="Scheduled task registered",
+            description=f"{proc_name} (PID {pid}) registered task '{task_name}'",
+            confidence="medium",
+            method=call.method,
+            raw_entries=[],
+        )
+
+    @on(Call, f.method == "NtCreateFile")
+    @on(Call, f.method == "NtWriteFile")
+    def detect_task_file_creation(self, call: Call, context) -> Optional[Finding]:
+        """Detect scheduled task file creation (writing to Tasks folder)."""
+        # Get file path from dereferenced args (ObjectAttributes->FileName)
+        filename = call.dereferenced.get("FileName", "")
+        if not filename:
+            return None
+
+        filename_upper = filename.upper()
+
+        # Check if it's a task file
+        if "\\WINDOWS\\SYSTEM32\\TASKS\\" not in filename_upper:
+            return None
+
+        # Exclude benign system tasks
+        if call.source_seqid and context.is_benign(call.source_seqid):
+            return None
+
+        # Check for duplicate
+        if filename_upper in self.reported_task_files:
+            return None
+        self.reported_task_files.add(filename_upper)
+
+        # Get process info
+        proc = (
+            context.process_tree.get_process(call.source_seqid)
+            if call.source_seqid
+            else None
+        )
+        proc_name = proc.procname if proc else "unknown"
+        pid = call.pid
+
+        # Extract task name from path
+        task_name = "unknown"
+        if "\\TASKS\\" in filename_upper:
+            parts = filename.split("\\Tasks\\")
+            if len(parts) > 1:
+                task_name = parts[1]
+
+        return Finding(
+            source_seqid=call.source_seqid,
+            target_seqid=call.source_seqid,
+            evtid=call.evtid,
+            title="Scheduled Task File Created",
+            description=f"{proc_name} (PID {pid}) created task file '{task_name}'",
+            confidence="medium",
+            method=call.method,
+            raw_entries=[],
+        )
+
+
+#@drakmon_rules.register
+class WmiExecutionRule(BaseRule):
+    """Detect WMI-based process execution."""
+
+    def __init__(self):
+        # Track WMI execution by source process (avoid spam from same process)
+        self.reported_wmi_sources: Set[int] = set()
+
+    @on(Call, f.method == "CWbemSvcWrapper::XWbemServices::ExecMethod")
+    @on(Call, f.method == "CWbemSvcWrapper::XWbemServices::ExecMethodAsync")
+    def detect_wmi_process_creation(self, call: Call, context) -> Optional[Finding]:
+        """Detect WMI process creation requests via ExecMethod."""
+        arg1 = call.args.get("Arg1", "")
+        arg2 = call.args.get("Arg2", "")
+
+        is_process_create = "Win32_Process" in arg1 and "Create" in arg2
+
+        if not is_process_create:
+            return None
+
+        # Only emit one finding per source process
+        if call.source_seqid in self.reported_wmi_sources:
+            return None
+        if call.source_seqid:
+            self.reported_wmi_sources.add(call.source_seqid)
+
+        # Get process info
+        proc = (
+            context.process_tree.get_process(call.source_seqid)
+            if call.source_seqid
+            else None
+        )
+        proc_name = proc.procname if proc else "unknown"
+        pid = call.pid
+
+        # Find wmiprvse.exe as target
+        target_seqid = None
+        for p in context.process_tree.processes:
+            if "WMIPRVSE.EXE" in p.procname.upper():
+                target_seqid = p.seqid
+                break
+
+        return Finding(
+            source_seqid=call.source_seqid,
+            target_seqid=target_seqid,
+            evtid=call.evtid,
+            title="WMI Process Creation Requested",
+            description=f"{proc_name} (PID {pid}) requested WMI process creation",
+            confidence="medium",
+            method=call.method,
+            raw_entries=[],
+        )

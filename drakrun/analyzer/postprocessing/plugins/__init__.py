@@ -2,8 +2,10 @@ from drakrun.lib.paths import DUMPS_DIR, DUMPS_ZIP, IPT_DIR, IPT_ZIP
 
 from .build_process_tree import build_process_tree
 from .capa_plugin.capa_processor import capa_analysis
+from .cleanup import cleanup
 from .compress_ipt import compress_ipt
 from .generate_html_report import generate_html_report
+from .detection.main import run_detections
 from .generate_report import generate_report
 from .generate_wireshark_key_file import generate_wireshark_key_file
 from .get_http_info import get_http_info
@@ -17,8 +19,6 @@ from .plugin_base import PostprocessPlugin
 from .process_dumps import process_dumps
 from .screenshot_metadata import screenshot_metadata
 from .split_drakmon_log import split_drakmon_log
-from .cleanup import cleanup
-from .detection.main import run_detections
 
 POSTPROCESS_PLUGINS = [
     PostprocessPlugin(
@@ -34,19 +34,14 @@ POSTPROCESS_PLUGINS = [
         requires=["procmon.log"],
         generates=[],  # Always regenerate
     ),
-        PostprocessPlugin(
-        function=run_detections,
-        requires=["drakmon.log"],
-        generates=["detections.json"], 
-    ),
-    #PostprocessPlugin(
+    # PostprocessPlugin(
     #    function=capa_analysis,
     #    requires=[
     #        "process_tree.json",
     #        "inject.log",
     #    ],
     #    generates=["ttps.json"],
-    #),
+    # ),
     PostprocessPlugin(
         function=screenshot_metadata,
         requires=["screenshots.json"],
@@ -89,6 +84,11 @@ POSTPROCESS_PLUGINS = [
         generates=[],
     ),
     PostprocessPlugin(
+        function=run_detections,
+        requires=["drakmon.log"],
+        generates=["detections.json"],
+    ),
+    PostprocessPlugin(
         function=generate_report,
         requires=[],
         generates=[],
@@ -102,7 +102,5 @@ POSTPROCESS_PLUGINS = [
         function=index_logs, requires=["process_tree.json"], generates=["log_index"]
     ),
     # run cleanup plugin at the end
-    PostprocessPlugin(
-        function=cleanup, requires=["drakmon.log"], generates=[]
-    ),
+    PostprocessPlugin(function=cleanup, requires=["drakmon.log"], generates=[]),
 ]

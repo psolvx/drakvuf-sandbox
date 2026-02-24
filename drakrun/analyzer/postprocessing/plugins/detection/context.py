@@ -1,7 +1,5 @@
-from typing import defaultdict
+from typing import Optional
+from ...process_tree import ProcessTree
 
-class AnalysisContext:
-    def __init__(self, process_tree):
-        self.process_tree = process_tree
-        self.findings = []
-        
+process_tree: ProcessTree = None
+findings = []

@@ -1,102 +1,160 @@
 import logging
-from typing import Dict, Set, Tuple, Optional
-from intervaltree import IntervalTree, Interval
-from ..registry import drakmon_rules
-from .base import BaseRule, subscribe
-from ..models import WriteEvent, ExecuteEvent, Finding
-from ..context import AnalysisContext
+from typing import Dict, Optional, Set, Tuple
+
+from intervaltree import IntervalTree
+
+from ..context import current
+from ..expr import f
+from ..models import Call, Finding, RegistryEvent, RegistryAction
+from ..registry import rule
+from .base import BaseRule, on
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-@drakmon_rules.register
+
+def parse_hex(value: str, default: int = 0) -> int:
+    """Parse a hex string to int, returning default on failure."""
+    if not value:
+        return default
+    try:
+        return int(value, 16) if value.startswith("0x") else int(value)
+    except (ValueError, TypeError):
+        return default
+
+
+@rule
 class ProcessInjectionRule(BaseRule):
     """Detects process injection by tracking write operations followed by code execution."""
 
     def __init__(self):
         super().__init__()
-        # {target_pid: IntervalTree}
+        # {target_pid: IntervalTree of (start, end, write_call)}
         self.dirty_memory: Dict[int, IntervalTree] = {}
 
-        # {(source_pid, target_pid, address)}
+        # {(source_pid, target_pid, address)} - avoid duplicate findings
         self.reported_injections: Set[Tuple[int, int, int]] = set()
 
-    @subscribe(WriteEvent)
-    def track_write(self, event: WriteEvent, context: AnalysisContext) -> None:
-        if event.source_pid == event.target_pid:
+    @on(Call, RegistryEvent.action)
+    def track_write(self, call: Call) -> None:
+        """Track cross-process memory writes."""
+        source_pid = call.pid
+        target_pid = call.target_pid
+
+        if target_pid is None or source_pid == target_pid:
             return
 
-        if event.bytes_written <= 0:
+        # Get bytes written from dereferenced NumberOfBytesWritten or region_size
+        bytes_written = call.region_size
+        if bytes_written <= 0:
+            # Try to get from extra/dereferenced
+            bytes_written = parse_hex(call.extra.get("*NumberOfBytesWritten", ""))
+        if bytes_written <= 0:
             return
 
-        target_pid = event.target_pid
+        address = call.base_address
+        if address <= 0:
+            return
 
         if target_pid not in self.dirty_memory:
             self.dirty_memory[target_pid] = IntervalTree()
 
-        # Add interval [start, end) with the WriteEvent as data
-        start = event.address
-        end = event.address + event.bytes_written
-        self.dirty_memory[target_pid].addi(start, end, event)
+        # Add interval [start, end) with the Call as data
+        start = address
+        end = address + bytes_written
+        self.dirty_memory[target_pid].addi(start, end, call)
 
         logger.debug(
-            f"Tracked dirty memory: PID {event.source_pid} -> PID {target_pid} "
-            f"at 0x{start:x}-0x{end:x} ({event.bytes_written} bytes) via {event.method}"
+            f"Tracked dirty memory: PID {source_pid} -> PID {target_pid} "
+            f"at 0x{start:x}-0x{end:x} ({bytes_written} bytes) via {call.method}"
         )
 
-    @subscribe(ExecuteEvent)
-    def detect_injection(self, event: ExecuteEvent, context: AnalysisContext) -> Optional[Finding]:
-        target_pid = event.target_pid
+    @on(Call, f.method == "NtCreateThreadEx")
+    def detect_remote_thread(self, call: Call) -> Optional[Finding]:
+        """Detect execution via remote thread creation in dirty memory."""
+        return self._check_execution(call, call.start_address)
+
+    @on(Call, f.method == "NtSetContextThread")
+    def detect_set_context(self, call: Call) -> Optional[Finding]:
+        """Detect execution via thread context manipulation."""
+        # Start address might be in args or extra
+        start_addr = call.start_address
+        if start_addr <= 0:
+            start_addr = parse_hex(call.args.get("Eip", "") or call.args.get("Rip", ""))
+        if start_addr > 0:
+            return self._check_execution(call, start_addr)
+        return None
+
+    @on(Call, f.method == "NtQueueApcThread")
+    def detect_apc_injection(self, call: Call) -> Optional[Finding]:
+        """Detect execution via APC queue."""
+        # APC routine address
+        apc_routine = parse_hex(call.args.get("ApcRoutine", ""))
+        if apc_routine > 0:
+            return self._check_execution(call, apc_routine)
+        return None
+
+    def _check_execution(self, call: Call, exec_address: int) -> Optional[Finding]:
+        """Check if execution address falls within dirty memory."""
+        target_pid = call.target_pid
+        if target_pid is None:
+            target_pid = call.pid  # For same-process operations
 
         if target_pid not in self.dirty_memory:
             return None
 
         tree = self.dirty_memory[target_pid]
+        overlapping = tree.at(exec_address)
 
-        for exec_address in event.addresses:
-            overlapping = tree.at(exec_address)
+        if not overlapping:
+            return None
 
-            if overlapping:
-                # Get the first matching interval's data (WriteEvent)
-                interval = overlapping.pop()
-                write_event = interval.data
+        # Get the first matching interval's data (write Call)
+        interval = overlapping.pop()
+        write_call: Call = interval.data
 
-                # Avoid duplicate findings for the same injection
-                finding_key = (write_event.source_pid, target_pid, exec_address)
-                if finding_key in self.reported_injections:
-                    continue
+        # Avoid duplicate findings for the same injection
+        finding_key = (write_call.pid, target_pid, exec_address)
+        if finding_key in self.reported_injections:
+            return None
 
-                self.reported_injections.add(finding_key)
+        self.reported_injections.add(finding_key)
 
-                source_proc = context.process_tree.get_process(write_event.source_pid)
-                target_proc = context.process_tree.get_process(target_pid)
+        source_proc = current.process_tree.get_process_for_evtid(
+            write_call.pid, write_call.raw.get("EventUID", 0)
+        )
+        target_proc = current.process_tree.get_process_for_evtid(
+            target_pid, call.raw.get("EventUID", 0)
+        )
 
-                source_name = source_proc.procname if source_proc else f"PID:{write_event.source_pid}"
-                target_name = target_proc.procname if target_proc else f"PID:{target_pid}"
+        source_name = source_proc.procname if source_proc else f"PID:{write_call.pid}"
+        target_name = target_proc.procname if target_proc else f"PID:{target_pid}"
 
-                description = (
-                    f"Process '{source_name}' (PID {write_event.source_pid}) wrote {write_event.bytes_written} bytes "
-                    f"to '{target_name}' (PID {target_pid}) at address 0x{exec_address:x} using {write_event.method}, "
-                    f"which was then executed via {event.method}."
-                )
+        bytes_written = interval.end - interval.begin
 
-                confidence = "Medium"
+        description = (
+            f"Process '{source_name}' (PID {write_call.pid}) wrote {bytes_written} bytes "
+            f"to '{target_name}' (PID {target_pid}) at address 0x{exec_address:x} using {write_call.method}, "
+            f"which was then executed via {call.method}."
+        )
 
-                logger.info(f"Injection detected: {description}")
+        logger.info(f"Injection detected: {description}")
 
-                return Finding(
-                    title=f"Process Injection: {source_name} -> {target_name}",
-                    description=description,
-                    confidence=confidence,
-                    # Event fields
-                    source_pid=write_event.source_pid,
-                    evtid=event.evtid,
-                    method=f"{write_event.method}+{event.method}",
-                    target_pid=event.target_pid,
-                    source_seqid=write_event.source_seqid,
-                    target_seqid=event.target_seqid,
-                    related_events=[write_event, event]
+        # Mark processes as malicious
+        if write_call.source_seqid:
+            current.mark_malicious(write_call.source_seqid)
+        if call.target_seqid:
+            current.mark_malicious(call.target_seqid)
 
-                )
-
-        return None
+        return Finding(
+            title=f"Process Injection: {source_name} -> {target_name}",
+            description=description,
+            confidence="medium",
+            source_pid=write_call.pid,
+            evtid=call.raw.get("EventUID", 0),
+            method=f"{write_call.method}+{call.method}",
+            target_pid=target_pid,
+            source_seqid=write_call.source_seqid,
+            target_seqid=call.target_seqid,
+            raw_entries=[write_call.raw, call.raw],
+        )
