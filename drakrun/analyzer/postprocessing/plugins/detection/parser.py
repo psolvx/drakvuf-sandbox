@@ -120,10 +120,10 @@ def parse_entry(line: bytes) -> Optional[Item]:
                 return None
 
     except msgspec.DecodeError as e:
-        logger.error(f"Failed to decode entry: {e}")
+        logger.exception(f"Failed to decode entry: {e}")
         return None
     except Exception as e:
-        logger.error(f"Failed to parse entry: {e}")
+        logger.exception(f"Failed to parse entry: {e}")
         return None
 
 
