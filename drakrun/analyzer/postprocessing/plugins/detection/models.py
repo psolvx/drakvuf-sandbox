@@ -6,17 +6,17 @@ Each field uses msgspec.field(name=...) for JSON key mapping.
 from __future__ import annotations
 
 from enum import StrEnum, auto
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import msgspec
 from . import context
 
-if TYPE_CHECKING:
-    from ...process_tree import Process
-
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Import Process at runtime for msgspec conversion
+from ...process_tree import Process
 
 
 class MemoryAction(StrEnum):
@@ -232,5 +232,14 @@ class Finding(msgspec.Struct, kw_only=True, omit_defaults=True):
     caused_by: List[Item] = msgspec.field(default_factory=list)
 
 
-# Type alias for engine
-Item = Union[Call, Event]
+# Type alias for engine - must be after all event types are defined
+Item = Union[
+    Call,
+    MemoryEvent,
+    ThreadEvent,
+    RegistryEvent,
+    ProcessEvent,
+    FileEvent,
+    NetworkEvent,
+    DllEvent,
+]

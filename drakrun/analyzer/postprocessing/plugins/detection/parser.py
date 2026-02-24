@@ -6,10 +6,17 @@ from typing import Any, Iterator, Optional, Union
 
 import msgspec
 
-from .models import Call, DllEvent, FileAction, FileEvent, NetworkAction, NetworkEvent, ProcessAction, ProcessEvent
-
-# Union type for all items to parse
-Item = Union[Call, FileEvent, NetworkEvent, DllEvent, ProcessEvent]
+from .models import (
+    Call,
+    DllEvent,
+    FileAction,
+    FileEvent,
+    Item,
+    NetworkAction,
+    NetworkEvent,
+    ProcessAction,
+    ProcessEvent,
+)
 
 logger = logging.getLogger(__name__)
 
