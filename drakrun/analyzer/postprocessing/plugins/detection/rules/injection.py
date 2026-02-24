@@ -35,7 +35,7 @@ class ProcessInjectionRule(BaseRule):
         # {(source_pid, target_pid, address)} - avoid duplicate findings
         self.reported_injections: Set[Tuple[int, int, int]] = set()
 
-    @on(Call, RegistryEvent.action)
+    @on(Call, f.method == "NtWriteVirtualMemory")
     def track_write(self, call: Call) -> None:
         """Track cross-process memory writes."""
         source_pid = call.pid
