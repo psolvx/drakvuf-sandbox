@@ -24,6 +24,14 @@ def parse_hex(value: str, default: int = 0) -> int:
 
 
 @rule
+class TestRule(BaseRule):
+    @on(Call, f.method == "NtWriteVirtualMemory")
+    def handle_write(self, call: Call):
+        logger.info(f"[TEST] {call.evtid}")
+    
+
+
+#@rule
 class ProcessInjectionRule(BaseRule):
     """Detects process injection by tracking write operations followed by code execution."""
 
