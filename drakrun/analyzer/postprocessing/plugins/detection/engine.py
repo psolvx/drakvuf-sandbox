@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Type, Union
 from ..plugin_base import PostprocessContext
 from . import context
 from .expr import Condition
-from .models import Call, Event, Finding, Item
+from .models import Call, Event, Finding
 
 
 logger = logging.getLogger(__name__)
@@ -39,8 +39,8 @@ class DetectionEngine:
         # Call index: method -> [handlers]
         self._call_index: Dict[str, List[Dict]] = defaultdict(list)
 
-        # Event index: action value -> [handlers]
-        self._event_index: Dict[Any, List[Dict]] = defaultdict(list)
+        # Event index: (event_type, action) -> [handlers]
+        self._event_index: Dict[Tuple[Type, Any], List[Dict]] = defaultdict(list)
 
         # Type-only handlers: type -> [handlers]
         self._type_index: Dict[Type, List[Dict]] = defaultdict(list)
@@ -95,7 +95,7 @@ class DetectionEngine:
     ) -> Optional[Any]:
         """
         Extract index key from condition.
-        Returns the method name for Call or action value for Event.
+        Returns the method name for Call or action value for other Events.
         """
         if condition is None:
             return None
@@ -106,12 +106,12 @@ class DetectionEngine:
 
         field_name, field_value = hint
 
-        # For Call, we only index on 'method'
+        # For Call, index on 'method'
         if item_type == Call and field_name == "method":
             return field_value
 
-        # For Event (or subclasses), we only index on 'action'
-        if issubclass(item_type, Event) and field_name == "action":
+        # For other Events, index on 'action'
+        elif issubclass(item_type, Event) and field_name == "action":
             return field_value
 
         return None
@@ -122,13 +122,14 @@ class DetectionEngine:
             self._call_index[key].append(handler_info)
             logger.info(f"    indexed on Call.method={key}")
         elif issubclass(item_type, Event):
-            self._event_index[key].append(handler_info)
+            # Key by (event_type, action) to avoid collisions across event types
+            self._event_index[(item_type, key)].append(handler_info)
             logger.info(f"    indexed on {item_type.__name__}.action={key}")
         else:
             # Fallback to type index
             self._type_index[item_type].append(handler_info)
 
-    def process(self, item: Item):
+    def process(self, item: Event):
         """Main entry point for streaming logs."""
         self.queue.append(item)
         self._drain()
@@ -138,7 +139,7 @@ class DetectionEngine:
 
         for rule in self.rules:
             try:
-                results = rule.finalize(context)
+                results = rule.finalize()
                 if results:
                     self._process_results(results)
 
@@ -179,7 +180,7 @@ class DetectionEngine:
                 except Exception as e:
                     logger.exception(f"Error in rule {rule_name}.{method_name}: {e}")
 
-    def _get_candidates(self, item: Item, item_type: Type) -> List[Dict]:
+    def _get_candidates(self, item: Event, item_type: Type) -> List[Dict]:
         """Get candidate handlers for an item using indexes."""
         candidates = []
         seen_handlers = set()
@@ -202,9 +203,10 @@ class DetectionEngine:
                         seen_handlers.add(h_id)
 
         elif isinstance(item, Event):
-            # Event is indexed by action
-            if item.action in self._event_index:
-                for handler_info in self._event_index[item.action]:
+            # other Events are indexed by (type, action)
+            key = (type(item), item.action)
+            if key in self._event_index:
+                for handler_info in self._event_index[key]:
                     h_id = id(handler_info["handler"])
                     if h_id not in seen_handlers:
                         candidates.append(handler_info)
@@ -213,7 +215,7 @@ class DetectionEngine:
         return candidates
 
     def _process_results(
-        self, results: Union[Item, Finding, List[Union[Item, Finding]]]
+        self, results: Union[Event, Finding, List[Union[Event, Finding]]]
     ):
         if not isinstance(results, list):
             results = [results]
@@ -229,7 +231,7 @@ class DetectionEngine:
                     f"Finding added: {res.title} (confidence: {res.confidence})"
                 )
 
-            elif isinstance(res, (Call, Event)):
+            elif isinstance(res, Event):
                 items_to_queue.append(res)
                 logger.debug(f"Queueing {type(res).__name__} for further processing")
 

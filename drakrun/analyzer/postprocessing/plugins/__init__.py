@@ -86,7 +86,7 @@ POSTPROCESS_PLUGINS = [
     PostprocessPlugin(
         function=run_detections,
         requires=["drakmon.log"],
-        generates=["detections.json"],
+        generates=[],
     ),
     PostprocessPlugin(
         function=generate_report,

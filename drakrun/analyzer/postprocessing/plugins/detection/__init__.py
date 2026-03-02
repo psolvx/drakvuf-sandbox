@@ -3,11 +3,11 @@ from .expr import Condition, f
 from .models import (
     Call,
     DllEvent,
+    DllAction,
     Event,
     FileAction,
     FileEvent,
     Finding,
-    Item,
     MemoryAction,
     MemoryEvent,
     NetworkAction,
@@ -30,12 +30,9 @@ __all__ = [
     "BaseRule",
     # Engine
     "DetectionEngine",
-    # Parser
-    "LogParser",
     # Types
-    "Item",
-    "Call",
     "Event",
+    "Call",
     "Finding",
     "MemoryEvent",
     "MemoryAction",
@@ -50,4 +47,5 @@ __all__ = [
     "NetworkEvent",
     "NetworkAction",
     "DllEvent",
+    "DllAction",
 ]

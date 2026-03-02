@@ -11,12 +11,14 @@ from .models import (
     DllEvent,
     FileAction,
     FileEvent,
-    Item,
     NetworkAction,
     NetworkEvent,
     ProcessAction,
     ProcessEvent,
 )
+
+# Union type for all items to parse
+Item = Union[Call, FileEvent, NetworkEvent, DllEvent, ProcessEvent]
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +189,7 @@ def _parse_procmon(raw: dict) -> Optional[ProcessEvent]:
     raw["action"] = ProcessAction.CREATE
     raw["source_pid"] = raw.get("PID", 0)
 
-    # Target PID is usually available as "NewPid" in procmon output
+    # Target PID is available as "NewPid" in procmon output
     target_pid = raw.get("NewPid")
     if target_pid is None:
         target_pid = raw.get("target_pid", 0)

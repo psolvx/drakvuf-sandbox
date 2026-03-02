@@ -6,7 +6,7 @@ Each field uses msgspec.field(name=...) for JSON key mapping.
 from __future__ import annotations
 
 from enum import StrEnum, auto
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional
 
 import msgspec
 from . import context
@@ -20,12 +20,13 @@ from ...process_tree import Process
 
 
 class MemoryAction(StrEnum):
-    ALLOCATE = auto()
     WRITE = auto()
+    MAP = auto()
+    EXECUTE = auto()
+    # unused
+    ALLOCATE = auto()
     READ = auto()
     PROTECT = auto()
-    MAP = auto()
-
 
 class ProcessAction(StrEnum):
     CREATE = auto()
@@ -68,6 +69,10 @@ class NetworkAction(StrEnum):
     RECEIVE = auto()
     DNS_QUERY = auto()
 
+class DllAction(StrEnum):
+    DISCOVER = auto()
+    LOAD = auto()
+
 
 class Event(msgspec.Struct, kw_only=True, omit_defaults=True):
     """Base class for semantic events."""
@@ -76,8 +81,7 @@ class Event(msgspec.Struct, kw_only=True, omit_defaults=True):
     evtid: int = msgspec.field(name="EventUID", default=0)
     timestamp: str = msgspec.field(name="TimeStamp", default="")
     process_name: str = msgspec.field(name="ProcessName", default="")
-    # Store as dict to avoid msgspec union issues during parsing
-    caused_by: List[Dict[str, Any]] = msgspec.field(default_factory=list)
+    caused_by: List[Event] = msgspec.field(default_factory=list)
     source_pid: Optional[int] = None
     target_pid: Optional[int] = None
     target_tid: Optional[int] = None
@@ -211,6 +215,7 @@ class NetworkEvent(Event):
 class DllEvent(Event):
     """DLL load event from apimon."""
 
+    action: DllAction = DllAction.DISCOVER
     dll_name: str = msgspec.field(name="DllName", default="")
     dll_base: str = msgspec.field(name="DllBase", default="")
 
@@ -230,18 +235,4 @@ class Finding(msgspec.Struct, kw_only=True, omit_defaults=True):
     target_seqid: Optional[int] = None
     evtid: Optional[int] = None
 
-    # Store as dict to avoid msgspec union issues
-    caused_by: List[Dict[str, Any]] = msgspec.field(default_factory=list)
-
-
-# Type alias for engine - must be after all event types are defined
-Item = Union[
-    Call,
-    MemoryEvent,
-    ThreadEvent,
-    RegistryEvent,
-    ProcessEvent,
-    FileEvent,
-    NetworkEvent,
-    DllEvent,
-]
+    caused_by: List[Event] = msgspec.field(default_factory=list)
