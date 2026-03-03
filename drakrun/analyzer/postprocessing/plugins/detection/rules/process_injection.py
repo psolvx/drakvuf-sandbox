@@ -161,20 +161,6 @@ class GenericProcessInjection(BaseRule):
         caused_by.extend(c for c in write_event.caused_by if isinstance(c, Call))
         caused_by.extend(c for c in event.caused_by if isinstance(c, Call))
 
-        # Log what caused this detection
-        write_call_info = ""
-        if write_event.caused_by:
-            write_call = write_event.caused_by[0]
-            if isinstance(write_call, Call):
-                write_call_info = f" via {write_call.method}"
-
-        execute_call_info = ""
-        if event.caused_by:
-            execute_calls = [c for c in event.caused_by if isinstance(c, Call)]
-            if execute_calls:
-                call_names = " -> ".join(c.method for c in execute_calls)
-                execute_call_info = f" | EXECUTE via {call_names}"
-
         return Finding(
             title=f"Process Injection: {write_event.source_process.procname} -> {write_event.target_process.procname}",
             description="",

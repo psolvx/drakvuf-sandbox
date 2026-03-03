@@ -23,7 +23,7 @@ class MemoryEvents(BaseRule):
         # "BufferSize": "0x8",
         # "NumberOfBytesWritten": "0x0",
         # or if NumberOfBytesWritten is a valid address: "Extra":{"*NumberOfBytesWritten":"0x200"}
-        if not (call.target_pid and call.target_pid != call.pid):
+        if not call.target_pid or call.target_pid == call.pid:
             return None
 
         base_address = call.args.get("BaseAddress", 0)
@@ -36,7 +36,7 @@ class MemoryEvents(BaseRule):
         if region_size > 0:
             return MemoryEvent(
                 action=MemoryAction.WRITE,
-                pid=call.target_pid,
+                pid=call.pid,
                 evtid=call.evtid,
                 timestamp=call.timestamp,
                 process_name=call.process_name,
@@ -52,7 +52,7 @@ class MemoryEvents(BaseRule):
         # "BaseAddress": "0x896b27f318", 
         # "ViewSize": "0x896b27f320", 
         # "Extra": {"*BaseAddress": "0x24c93480000", "*ViewSize": "0x338000"}}
-        if not (call.target_pid and call.target_pid != call.pid):
+        if not call.target_pid or call.target_pid == call.pid:
             return None
 
         base_address = call.dereferenced.get("BaseAddress", 0)
