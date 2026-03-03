@@ -161,9 +161,6 @@ class GenericProcessInjection(BaseRule):
         caused_by.extend(c for c in write_event.caused_by if isinstance(c, Call))
         caused_by.extend(c for c in event.caused_by if isinstance(c, Call))
 
-        bytes_written = write_event.region_size
-        write_method = write_event.action.name
-
         # Log what caused this detection
         write_call_info = ""
         if write_event.caused_by:
@@ -183,10 +180,9 @@ class GenericProcessInjection(BaseRule):
             description="",
             confidence="medium",
             source_pid=write_event.source_pid,
-            target_pid=target_pid,
-            method=f"{write_method}+EXECUTE",
+            target_pid=write_event.target_pid,
             source_seqid=write_event.source_seqid,
-            target_seqid=event.target_seqid,
+            target_seqid=write_event.target_seqid,
             evtid=event.evtid,
             caused_by=caused_by,
         )
