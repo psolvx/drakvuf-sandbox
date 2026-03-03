@@ -161,10 +161,6 @@ class GenericProcessInjection(BaseRule):
         caused_by.extend(c for c in write_event.caused_by if isinstance(c, Call))
         caused_by.extend(c for c in event.caused_by if isinstance(c, Call))
 
-        # Look up actual source process using source_pid (attacker), not pid (victim)
-        source_proc = context.process_tree.get_process(write_event.source_pid)
-        target_proc = event.target_process
-
         bytes_written = write_event.region_size
         write_method = write_event.action.name
 
@@ -182,27 +178,9 @@ class GenericProcessInjection(BaseRule):
                 call_names = " -> ".join(c.method for c in execute_calls)
                 execute_call_info = f" | EXECUTE via {call_names}"
 
-        logger.info(
-            f"Injection detected: {write_method}{write_call_info} "
-            f"from PID {write_event.source_pid} ({source_proc.procname if source_proc else 'unknown'}) "
-            f"to PID {target_pid} ({target_proc.procname if target_proc else 'unknown'}) "
-            f"| addr: 0x{event.base_address:x} | size: {bytes_written} bytes"
-            f"{execute_call_info}"
-        )
-
-        description = (
-            f"Process '{source_proc.procname if source_proc else f'PID:{write_event.source_pid}'}' "
-            f"(PID {write_event.source_pid}) wrote {bytes_written} bytes "
-            f"to '{target_proc.procname if target_proc else f'PID:{target_pid}'}' "
-            f"(PID {target_pid}) at address 0x{event.base_address:x}, "
-            f"which was then executed."
-        )
-
-        logger.info(f"Injection detected: {description}")
-
         return Finding(
-            title=f"Process Injection: {source_proc.procname if source_proc else f'PID:{write_event.source_pid}'} -> {target_proc.procname if target_proc else f'PID:{target_pid}'}",
-            description=description,
+            title=f"Process Injection: {write_event.source_process.procname} -> {write_event.target_process.procname}",
+            description="",
             confidence="medium",
             source_pid=write_event.source_pid,
             target_pid=target_pid,
