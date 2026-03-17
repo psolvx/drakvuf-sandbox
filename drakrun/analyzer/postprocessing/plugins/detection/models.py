@@ -15,7 +15,6 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Import Process at runtime for msgspec conversion
 from ...process_tree import Process
 
 
@@ -140,6 +139,18 @@ class Event(msgspec.Struct, kw_only=True, omit_defaults=True):
         proc = self.target_process
         return proc.seqid if proc else None
 
+
+"""
+Event sources:
+- Call - syscalls/apimon
+- Memory - memory event rules based on syscalls // TODO: fallback to apimon if syscalls is not enabled?
+- Thread - ? // TODO: delete? Memory Execute event handles this
+- Registry - ? // TODO: use regmon or syscalls?
+- Process - procmon
+- File - filetracer
+- Network - socketmon
+- Dll - apimon
+"""
 
 class Call(Event):
     """Normalized apimon and syscall logs."""

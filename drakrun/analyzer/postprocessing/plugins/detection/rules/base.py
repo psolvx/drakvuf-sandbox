@@ -1,5 +1,5 @@
 from abc import ABC
-from typing import Any, Callable, List, Optional, Type, Union
+from typing import Callable, Optional, Type, Union
 
 from ..expr import Condition
 from ..models import Finding
@@ -12,10 +12,9 @@ class BaseRule(ABC):
     """
 
     # This will be populated by the @on decorator
-    # List[Tuple[Type, Condition | None]]
-    _subscriptions: List[Any]
+    _subscriptions: list[tuple[Type, Condition | None]]
 
-    def finalize(self) -> Union[None, Finding, List[Finding]]:
+    def finalize(self) -> Union[None, Finding, list[Finding]]:
         return None
 
 

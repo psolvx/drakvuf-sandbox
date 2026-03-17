@@ -1,0 +1,18 @@
+name: drakvuf
+transformations:
+  - id: process_creation
+    type: add_condition
+    conditions:
+      _drakvuf: "ProcessEvent:action:create"
+    rule_conditions:
+      - type: logsource
+        category: process_creation
+        
+  - id: process_fields
+    type: field_name_mapping
+    mapping:
+      CommandLine: command_line
+      Image: process_name
+    rule_conditions:
+      - type: logsource
+        category: process_creation

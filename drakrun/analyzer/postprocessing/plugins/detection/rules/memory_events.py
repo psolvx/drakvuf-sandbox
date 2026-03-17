@@ -22,7 +22,7 @@ class MemoryEvents(BaseRule):
         # "Buffer": "0x92813fedf8",
         # "BufferSize": "0x8",
         # "NumberOfBytesWritten": "0x0",
-        # or if NumberOfBytesWritten is a valid address: "Extra":{"*NumberOfBytesWritten":"0x200"}
+        # or if NumberOfBytesWritten is a valid address look for dereferenced value: "Extra":{"*NumberOfBytesWritten":"0x200"}
         if not call.target_pid or call.target_pid == call.pid:
             return None
 

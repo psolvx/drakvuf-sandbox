@@ -40,6 +40,11 @@ optional_dll_file_list = [
         "native_mscorwks_profile",
         "--json-mscorwks",
     ),
+    DLL(
+        "Windows/Microsoft.NET/Framework64/v4.0.30319/clr.dll",
+        "native_clr_profile_64",
+        "--json-clr-64",
+    ),
 ]
 
 dll_file_list = required_dll_file_list + optional_dll_file_list

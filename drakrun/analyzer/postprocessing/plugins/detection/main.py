@@ -8,6 +8,9 @@ from .engine import DetectionEngine
 from .logging_config import setup_logging
 from .parser import parse_file
 from . import registry
+from sigma.collection import SigmaCollection
+from sigma.processing.pipeline import ProcessingPipeline
+from .sigma.backend import DrakvufSandboxBackend
 
 logger = logging.getLogger(__name__)
 setup_logging()
@@ -30,6 +33,22 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             for rule_cls in registry.rules:
                 engine.register_rule(rule_cls())
 
+            pipeline = ProcessingPipeline.from_yaml("./sigma/pipelines/pipeline.yaml")
+            
+            backend = DrakvufSandboxBackend(
+                processing_pipeline=pipeline,
+                collect_errors=True,
+            )
+
+            rules_path = "./sigma/rules"
+            collection = SigmaCollection.load_ruleset(rules_path)
+
+            result = backend.convert(collection)
+
+            logger.info("Converted sigma rules")
+            logger.info(result)
+            return
+            
             logger.info("Processing log file...")
             stream = parse_file(drakmon_log_path)
 

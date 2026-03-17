@@ -9,7 +9,7 @@ Uses simple indexing:
 import inspect
 import logging
 from collections import defaultdict, deque
-from typing import Any, Dict, List, Optional, Type, Union
+from typing import Any, Optional, Type, Union
 from ..plugin_base import PostprocessContext
 from . import context
 from .expr import Condition
@@ -37,13 +37,13 @@ class DetectionEngine:
         self.rules = []
 
         # Call index: method -> [handlers]
-        self._call_index: Dict[str, List[Dict]] = defaultdict(list)
+        self._call_index: dict[str, list[dict]] = defaultdict(list)
 
         # Event index: (event_type, action) -> [handlers]
-        self._event_index: Dict[Tuple[Type, Any], List[Dict]] = defaultdict(list)
+        self._event_index: dict[tuple[Type, Any], list[dict]] = defaultdict(list)
 
         # Type-only handlers: type -> [handlers]
-        self._type_index: Dict[Type, List[Dict]] = defaultdict(list)
+        self._type_index: dict[Type, list[dict]] = defaultdict(list)
 
     def __enter__(self):
         return self
@@ -116,7 +116,7 @@ class DetectionEngine:
 
         return None
 
-    def _add_to_index(self, item_type: Type, key: Any, handler_info: Dict):
+    def _add_to_index(self, item_type: Type, key: Any, handler_info: dict):
         """Add handler to the appropriate index."""
         if item_type == Call:
             self._call_index[key].append(handler_info)
@@ -180,7 +180,7 @@ class DetectionEngine:
                 except Exception as e:
                     logger.exception(f"Error in rule {rule_name}.{method_name}: {e}")
 
-    def _get_candidates(self, item: Event, item_type: Type) -> List[Dict]:
+    def _get_candidates(self, item: Event, item_type: Type) -> list[dict]:
         """Get candidate handlers for an item using indexes."""
         candidates = []
         seen_handlers = set()
@@ -215,7 +215,7 @@ class DetectionEngine:
         return candidates
 
     def _process_results(
-        self, results: Union[Event, Finding, List[Union[Event, Finding]]]
+        self, results: Union[Event, Finding, list[Union[Event, Finding]]]
     ):
         if not isinstance(results, list):
             results = [results]
