@@ -85,7 +85,7 @@ from sigma.conditions import (
 )
 from sigma.conversion.state import ConversionState
 from sigma.types import SigmaString, SigmaNumber, SigmaBool, SigmaNull, SigmaRegularExpression, SigmaCIDRExpression
-from .expr import f, Condition, FieldProxy, FieldCondition, AndCondition, OrCondition, NotCondition
+from ..expr import f, Condition, FieldProxy, FieldCondition, AndCondition, OrCondition, NotCondition
 
 
 class DrakvufSandboxBackend(Backend):
