@@ -1,4 +1,4 @@
-from typing import ClassVar, Optional, override
+from typing import ClassVar, Optional
 
 from sigma.conversion.base import Backend
 
@@ -560,7 +560,6 @@ class DrakvufSandboxBackend(Backend):
         """
         raise NotImplementedError
     
-    @override
     def finalize_query_default(
         self, rule: SigmaRule, query: Any, index: int, state: ConversionState
     ) -> Any:
@@ -570,7 +569,6 @@ class DrakvufSandboxBackend(Backend):
         """
         return query
 
-    @override
     def finalize_output_default(self, queries: list[Any]) -> Any:
         """
         Default finalization.
