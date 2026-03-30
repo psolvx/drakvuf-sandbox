@@ -1,4 +1,6 @@
-from .engine import DetectionEngine
+import logging
+
+from .engine import CallbackInfo, DetectionEngine
 from .expr import Condition, f
 from .models import (
     Call,

@@ -137,7 +137,18 @@ class AndCondition(Condition):
         self.right = right
 
     def evaluate(self, obj: Any) -> bool:
-        return self.left.evaluate(obj) and self.right.evaluate(obj)
+        # Iterative evaluation to avoid recursion on deeply nested AND chains
+        stack = [self]
+        while stack:
+            condition = stack.pop()
+            if isinstance(condition, AndCondition):
+                stack.append(condition.left)
+                stack.append(condition.right)
+            else:
+                result = condition.evaluate(obj)
+                if not result:
+                    return False
+        return True
 
     def get_index_hint(self) -> Tuple[str, Any] | None:
         # Prefer "method" field for indexing, otherwise take first available
@@ -164,7 +175,19 @@ class OrCondition(Condition):
         self.right = right
 
     def evaluate(self, obj: Any) -> bool:
-        return self.left.evaluate(obj) or self.right.evaluate(obj)
+        # Iterative evaluation to avoid recursion on deeply nested OR chains
+        stack = [self]
+        while stack:
+            condition = stack.pop()
+            if isinstance(condition, OrCondition):
+                # Evaluate right first (due to stack LIFO)
+                stack.append(condition.left)
+                stack.append(condition.right)
+            else:
+                result = condition.evaluate(obj)
+                if result:
+                    return True
+        return False
 
     def __repr__(self) -> str:
         return f"({self.left} | {self.right})"

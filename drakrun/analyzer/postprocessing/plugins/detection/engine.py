@@ -6,10 +6,11 @@ Uses simple indexing:
 - Event: indexed by action value
 """
 
+from dataclasses import dataclass
 import inspect
 import logging
 from collections import defaultdict, deque
-from typing import Any, Optional, Type, Union
+from typing import Any, Type, Union
 from ..plugin_base import PostprocessContext
 from . import context
 from .expr import Condition
@@ -18,6 +19,15 @@ from .models import Call, Event, Finding
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+
+@dataclass
+class CallbackInfo:
+    event_type: Type[Event]
+    condition: Condition
+    callback: callable
+    rule_name: str
+    pass_to_callback: bool = False
 
 
 class DetectionEngine:
@@ -56,6 +66,9 @@ class DetectionEngine:
         return False
 
     def register_rule(self, rule_instance: Any):
+        """
+        Registers a rule class instance, by registering all callbacks defined in the rule.
+        """
         self.rules.append(rule_instance)
         rule_name = type(rule_instance).__name__
         logger.info(f"Registering rule: {rule_name}")
@@ -66,33 +79,37 @@ class DetectionEngine:
         ):
             if hasattr(method, "_subscriptions"):
                 for item_type, condition in method._subscriptions:
-                    handler_info = {
-                        "condition": condition,
-                        "handler": method,
-                        "rule_name": rule_name,
-                        "method_name": name,
-                    }
-
-                    # Determine index based on type and condition
-                    index_key = self._get_index_key(item_type, condition)
-                    if index_key is not None:
-                        self._add_to_index(item_type, index_key, handler_info)
-                    else:
-                        self._type_index[item_type].append(handler_info)
-
+                    self.register_callback(
+                        CallbackInfo(
+                            event_type=item_type,
+                            condition=condition,
+                            callback=method,
+                            rule_name=rule_name,
+                        )
+                    )
                     filter_desc = f" with {condition}" if condition else ""
                     logger.info(
                         f"  - {rule_name}.{name} -> {item_type.__name__}{filter_desc}"
                     )
                     subscription_count += 1
-
         logger.info(
             f"Rule {rule_name} registered with {subscription_count} subscription(s)"
         )
 
-    def _get_index_key(
-        self, item_type: Type, condition: Optional[Condition]
-    ) -> Optional[Any]:
+    def register_callback(self, callback_info: CallbackInfo):
+        """
+        Registers a callback function for an Event with optional Condition.
+        """
+        # Determine index based on type and condition
+        index_key = self._get_index_key(
+            callback_info.event_type, callback_info.condition
+        )
+        if index_key is not None:
+            self._add_to_index(callback_info.event_type, index_key, callback_info)
+        else:
+            self._type_index[callback_info.event_type].append(callback_info)
+
+    def _get_index_key(self, item_type: Type, condition: Condition | None) -> Any:
         """
         Extract index key from condition.
         Returns the method name for Call or action value for other Events.
@@ -116,18 +133,19 @@ class DetectionEngine:
 
         return None
 
-    def _add_to_index(self, item_type: Type, key: Any, handler_info: dict):
+    def _add_to_index(self, item_type: Type, key: Any, callback_info: CallbackInfo):
         """Add handler to the appropriate index."""
         if item_type == Call:
-            self._call_index[key].append(handler_info)
+            self._call_index[key].append(callback_info)
             logger.info(f"    indexed on Call.method={key}")
         elif issubclass(item_type, Event):
-            # Key by (event_type, action) to avoid collisions across event types
-            self._event_index[(item_type, key)].append(handler_info)
+            # Key by (event_type, action)
+            self._event_index[(item_type, key)].append(callback_info)
             logger.info(f"    indexed on {item_type.__name__}.action={key}")
         else:
             # Fallback to type index
-            self._type_index[item_type].append(handler_info)
+            self._type_index[item_type].append(callback_info)
+            logger.info(f"    indexed on {item_type.__name__}")
 
     def process(self, item: Event):
         """Main entry point for streaming logs."""
@@ -158,18 +176,21 @@ class DetectionEngine:
             # Get candidates using index
             candidates = self._get_candidates(item, item_type)
 
-            for sub in candidates:
-                handler = sub["handler"]
-                rule_name = sub["rule_name"]
-                method_name = sub["method_name"]
-                condition = sub.get("condition")
+            for callback_info in candidates:
+                handler = callback_info.callback
+                rule_name = callback_info.rule_name
+                method_name = callback_info.callback.__name__
+                condition = callback_info.condition
 
                 # Apply expression filter
                 if condition is not None and not condition.evaluate(item):
                     continue
 
                 try:
-                    results = handler(item)
+                    if callback_info.pass_to_callback:
+                        results = handler(item, callback_info)
+                    else:
+                        results = handler(item)
                     if results:
                         logger.debug(
                             f"Rule {rule_name}.{method_name} produced: {type(results).__name__ if not isinstance(results, list) else f'{len(results)} items'}"
@@ -180,36 +201,36 @@ class DetectionEngine:
                 except Exception as e:
                     logger.exception(f"Error in rule {rule_name}.{method_name}: {e}")
 
-    def _get_candidates(self, item: Event, item_type: Type) -> list[dict]:
+    def _get_candidates(self, item: Event, item_type: Type) -> list[CallbackInfo]:
         """Get candidate handlers for an item using indexes."""
         candidates = []
         seen_handlers = set()
 
         # Type-only handlers
-        for handler_info in self._type_index[item_type]:
-            h_id = id(handler_info["handler"])
+        for callback_info in self._type_index[item_type]:
+            h_id = id(callback_info)
             if h_id not in seen_handlers:
-                candidates.append(handler_info)
+                candidates.append(callback_info)
                 seen_handlers.add(h_id)
 
         # Indexed handlers
         if item_type == Call:
             # Call is indexed by method
             if item.method in self._call_index:
-                for handler_info in self._call_index[item.method]:
-                    h_id = id(handler_info["handler"])
+                for callback_info in self._call_index[item.method]:
+                    h_id = id(callback_info)
                     if h_id not in seen_handlers:
-                        candidates.append(handler_info)
+                        candidates.append(callback_info)
                         seen_handlers.add(h_id)
 
         elif isinstance(item, Event):
             # other Events are indexed by (type, action)
             key = (type(item), item.action)
             if key in self._event_index:
-                for handler_info in self._event_index[key]:
-                    h_id = id(handler_info["handler"])
+                for callback_info in self._event_index[key]:
+                    h_id = id(callback_info)
                     if h_id not in seen_handlers:
-                        candidates.append(handler_info)
+                        candidates.append(callback_info)
                         seen_handlers.add(h_id)
 
         return candidates

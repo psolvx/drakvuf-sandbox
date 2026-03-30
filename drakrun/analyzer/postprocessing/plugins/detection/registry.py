@@ -15,6 +15,7 @@ def rule(rule_cls: Type[BaseRule]) -> Type[BaseRule]:
     rules.append(rule_cls)
     return rule_cls
 
+
 def _load_rules() -> None:
     """Import all rule modules to trigger @rule decorators."""
     from . import rules as rules_package

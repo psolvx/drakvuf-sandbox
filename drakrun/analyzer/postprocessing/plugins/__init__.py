@@ -93,11 +93,11 @@ POSTPROCESS_PLUGINS = [
         requires=[],
         generates=[],
     ),
-    PostprocessPlugin(
-        function=generate_html_report,
-        requires=["report.json"],
-        generates=["report.html"],
-    ),
+    #PostprocessPlugin(
+    #    function=generate_html_report,
+    #    requires=["report.json"],
+    #    generates=["report.html"],
+    #),
     PostprocessPlugin(
         function=index_logs, requires=["process_tree.json"], generates=["log_index"]
     ),

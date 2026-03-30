@@ -6,9 +6,8 @@ from typing import Dict, List, Optional, Set
 
 from intervaltree import IntervalTree
 
-from .. import context
 from ..expr import f
-from ..models import Call, Finding, MemoryAction, MemoryEvent
+from ..models import Call, Confidence, Finding, MemoryAction, MemoryEvent
 from ..registry import rule
 from .base import BaseRule, on
 
@@ -17,8 +16,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ThreadContext:
-    addresses: List[int] # list of potential execution addresses
-    context_call: Call # most recent context modification 
+    addresses: List[int]  # list of potential execution addresses
+    context_call: Call  # most recent context modification
 
 
 @rule
@@ -47,11 +46,11 @@ class GenericProcessInjection(BaseRule):
             event.base_address + event.region_size,
             event,
         )
-        logger.debug(
-            f"Tracked dirty memory: PID {event.source_pid} -> PID {event.target_pid} "
-            f"at 0x{event.base_address:x}-0x{event.base_address + event.region_size:x} "
-            f"({event.region_size} bytes) via {event.action.name}"
-        )
+        # logger.debug(
+        #    f"Tracked dirty memory: PID {event.source_pid} -> PID {event.target_pid} "
+        #    f"at 0x{event.base_address:x}-0x{event.base_address + event.region_size:x} "
+        #    f"({event.region_size} bytes) via {event.action.name}"
+        # )
 
     @on(Call, f.method == "NtSetContextThread")
     def track_set_context(self, call: Call) -> None:
@@ -69,8 +68,7 @@ class GenericProcessInjection(BaseRule):
 
         if valid_addresses:
             self.thread_contexts[call.target_tid] = ThreadContext(
-                addresses=valid_addresses,
-                context_call=call
+                addresses=valid_addresses, context_call=call
             )
             logger.debug(
                 f"Tracked context set for TID {call.target_tid}: "
@@ -94,8 +92,7 @@ class GenericProcessInjection(BaseRule):
 
         if valid_addresses:
             self.thread_contexts[call.target_tid] = ThreadContext(
-                addresses=valid_addresses,
-                context_call=call
+                addresses=valid_addresses, context_call=call
             )
             logger.debug(
                 f"Tracked Wow64Context set for TID {call.target_tid}: "
@@ -116,19 +113,21 @@ class GenericProcessInjection(BaseRule):
 
         events = []
         for addr in addresses:
-            events.append(MemoryEvent(
-                action=MemoryAction.EXECUTE,
-                pid=call.target_pid or call.pid,
-                evtid=call.evtid,
-                timestamp=call.timestamp,
-                process_name=call.process_name,
-                base_address=addr,
-                source_pid=call.pid,
-                target_pid=call.target_pid,
-                target_tid=call.target_tid,
-                region_size=0,
-                caused_by=[context_call, call],
-            ))
+            events.append(
+                MemoryEvent(
+                    action=MemoryAction.EXECUTE,
+                    pid=call.target_pid or call.pid,
+                    evtid=call.evtid,
+                    timestamp=call.timestamp,
+                    process_name=call.process_name,
+                    base_address=addr,
+                    source_pid=call.pid,
+                    target_pid=call.target_pid,
+                    target_tid=call.target_tid,
+                    region_size=0,
+                    caused_by=[context_call, call],
+                )
+            )
             logger.debug(
                 f"Emitted EXECUTE event for TID {call.target_tid} resume at 0x{addr:x}"
             )
@@ -136,14 +135,14 @@ class GenericProcessInjection(BaseRule):
         return events if events else None
 
     @on(MemoryEvent, f.action == MemoryAction.EXECUTE)
-    def detect_execute(self, event: MemoryEvent) -> Optional[Finding]:
+    def detect_execute(self, exec_event: MemoryEvent) -> Optional[Finding]:
         """Check if exec address is in dirty memory."""
-        target_pid = event.target_pid
+        target_pid = exec_event.target_pid
         if target_pid not in self.dirty_memory:
             return None
 
         tree = self.dirty_memory[target_pid]
-        overlapping = tree.at(event.base_address)
+        overlapping = tree.at(exec_event.base_address)
 
         if not overlapping:
             return None
@@ -151,7 +150,7 @@ class GenericProcessInjection(BaseRule):
         interval = overlapping.pop()
         write_event: MemoryEvent = interval.data
 
-        finding_key = (write_event.source_pid, target_pid, event.base_address)
+        finding_key = (write_event.source_pid, target_pid, exec_event.base_address)
         if finding_key in self.reported:
             return None
         self.reported.add(finding_key)
@@ -159,16 +158,11 @@ class GenericProcessInjection(BaseRule):
         # Build caused_by from the Call objects in the event chains
         caused_by: List[Call] = []
         caused_by.extend(c for c in write_event.caused_by if isinstance(c, Call))
-        caused_by.extend(c for c in event.caused_by if isinstance(c, Call))
+        caused_by.extend(c for c in exec_event.caused_by if isinstance(c, Call))
 
-        return Finding(
-            title=f"Process Injection: {write_event.source_process.procname} -> {write_event.target_process.procname}",
-            description="",
-            confidence="medium",
-            source_pid=write_event.source_pid,
-            target_pid=write_event.target_pid,
-            source_seqid=write_event.source_seqid,
-            target_seqid=write_event.target_seqid,
-            evtid=event.evtid,
-            caused_by=caused_by,
+        return Finding.from_events(
+            "Generic process injection",
+            *caused_by,
+            description=f"Process Injection: {write_event.source_process.procname} -> {exec_event.target_process.procname}",
+            confidence=Confidence.high,
         )

@@ -8,11 +8,7 @@ from ..models import Finding
 class BaseRule(ABC):
     """
     Base class for all rules.
-    Maintains the subscription list via the decorator.
     """
-
-    # This will be populated by the @on decorator
-    _subscriptions: list[tuple[Type, Condition | None]]
 
     def finalize(self) -> Union[None, Finding, list[Finding]]:
         return None
@@ -21,6 +17,8 @@ class BaseRule(ABC):
 def on(item_type: Type, condition: Optional[Condition] = None):
     """
     Tags a method for subscription.
+    Callback subscriptions are kept in function attribute:
+    _subscriptions: list[tuple[Type, Condition | None]]
 
     Usage:
       # Subscribe to all Calls

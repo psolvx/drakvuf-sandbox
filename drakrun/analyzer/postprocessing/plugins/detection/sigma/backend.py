@@ -2,90 +2,43 @@ from typing import ClassVar, Optional
 
 from sigma.conversion.base import Backend
 
-from abc import ABC, abstractmethod
-from collections import ChainMap, defaultdict
-from contextlib import contextmanager
+from collections import defaultdict
 import re
 
 from sigma.correlations import (
-    CorrelationConditionItem,
-    CorrelationConditionAND,
-    CorrelationConditionOR,
-    CorrelationConditionNOT,
-    SigmaCorrelationCondition,
-    SigmaCorrelationConditionOperator,
-    SigmaCorrelationFieldAliases,
     SigmaCorrelationRule,
-    SigmaCorrelationTimespan,
-    SigmaCorrelationType,
-    SigmaCorrelationTypeLiteral,
-    SigmaExtendedCorrelationCondition,
-    SigmaRuleReference,
 )
 
 from sigma.exceptions import (
-    ExceptionOnUsage,
-    SigmaBackendError,
-    SigmaConversionError,
     SigmaError,
-    SigmaValueError,
+    SigmaFeatureNotSupportedByBackendError,
 )
-from sigma.conversion.deferred import DeferredQueryExpression
 from typing import (
-    Iterator,
-    Pattern,
     Union,
-    ClassVar,
-    Optional,
     Any,
-    Type,
-    cast,
-    Callable,
 )
 from sigma.processing.pipeline import ProcessingPipeline
-from sigma.collection import SigmaCollection
 from sigma.rule import SigmaRule
 from sigma.conditions import (
-    ConditionIdentifier,
-    ConditionItem,
     ConditionOR,
     ConditionAND,
     ConditionNOT,
     ConditionFieldEqualsValueExpression,
     ConditionValueExpression,
 )
-from sigma.rule.detection import SigmaDetection, SigmaDetectionItem
 from sigma.types import (
-    CompareOperators,
-    SigmaBool,
-    SigmaCasedString,
-    SigmaExists,
-    SigmaExpansion,
-    SigmaFieldReference,
-    SigmaRegularExpressionFlag,
     SigmaString,
-    SigmaNumber,
     SigmaRegularExpression,
-    SigmaCompareExpression,
-    SigmaNull,
-    SigmaQueryExpression,
     SigmaCIDRExpression,
     SpecialChars,
-    SigmaTimestampPart,
-    TimestampPart,
 )
 from sigma.conversion.state import ConversionState
 
-from typing import Any, Union
-from sigma.conversion.base import Backend
-from sigma.conditions import (
-    ConditionOR, ConditionAND, ConditionNOT,
-    ConditionFieldEqualsValueExpression,
-    ConditionValueExpression,
+from ..expr import (
+    f,
+    Condition,
+    FieldProxy,
 )
-from sigma.conversion.state import ConversionState
-from sigma.types import SigmaString, SigmaNumber, SigmaBool, SigmaNull, SigmaRegularExpression, SigmaCIDRExpression
-from ..expr import f, Condition, FieldProxy, FieldCondition, AndCondition, OrCondition, NotCondition
 
 
 class DrakvufSandboxBackend(Backend):
@@ -137,11 +90,11 @@ class DrakvufSandboxBackend(Backend):
     """
 
     name: ClassVar[str] = "Base backend"  # A descriptive name of the backend
-    formats: ClassVar[dict[str, str]] = (
-        {  # Output formats provided by the backend as name -> description mapping. The name should match to finalize_output_<name>.
-            "default": "Default output format",
-        }
-    )
+    formats: ClassVar[
+        dict[str, str]
+    ] = {  # Output formats provided by the backend as name -> description mapping. The name should match to finalize_output_<name>.
+        "default": "Default output format",
+    }
     requires_pipeline: ClassVar[bool] = (
         False  # Does the backend requires that a processing pipeline is provided?
     )
@@ -155,8 +108,8 @@ class DrakvufSandboxBackend(Backend):
     processing_pipeline: Optional[ProcessingPipeline]
     last_processing_pipeline: ProcessingPipeline
     backend_processing_pipeline: ClassVar[ProcessingPipeline] = ProcessingPipeline()
-    output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = defaultdict(
-        ProcessingPipeline
+    output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = (
+        defaultdict(ProcessingPipeline)
     )
     default_format: ClassVar[str] = "default"
     collect_errors: bool = False
@@ -188,7 +141,9 @@ class DrakvufSandboxBackend(Backend):
 
     # ── Boolean combinators ──────────────────────────────────────────────────
 
-    def convert_condition_and(self, cond: ConditionAND, state: ConversionState) -> Condition:
+    def convert_condition_and(
+        self, cond: ConditionAND, state: ConversionState
+    ) -> Condition:
         parts = [self.convert_condition(c, state) for c in cond.args]
         parts = [p for p in parts if p is not None]
         if not parts:
@@ -198,7 +153,9 @@ class DrakvufSandboxBackend(Backend):
             result = result & part
         return result
 
-    def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> Condition:
+    def convert_condition_or(
+        self, cond: ConditionOR, state: ConversionState
+    ) -> Condition:
         parts = [self.convert_condition(c, state) for c in cond.args]
         parts = [p for p in parts if p is not None]
         if not parts:
@@ -208,7 +165,9 @@ class DrakvufSandboxBackend(Backend):
             result = result | part
         return result
 
-    def convert_condition_not(self, cond: ConditionNOT, state: ConversionState) -> Condition:
+    def convert_condition_not(
+        self, cond: ConditionNOT, state: ConversionState
+    ) -> Condition:
         inner = self.convert_condition(cond.args[0], state)
         return ~inner if inner is not None else None
 
@@ -223,25 +182,33 @@ class DrakvufSandboxBackend(Backend):
 
     # ── Field = value ────────────────────────────────────────────────────────
 
+    from sigma.types import SpecialChars
+
+    @classmethod
+    def has_wildcards(cls, value: SigmaString) -> bool:
+        return any(
+            part in (SpecialChars.WILDCARD_MULTI, SpecialChars.WILDCARD_SINGLE)
+            for part in value
+        )
+
     def convert_condition_field_eq_val_str(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Condition:
         field_proxy: FieldProxy = getattr(f, cond.field)
         value: SigmaString = cond.value
 
-        if value.contains_wildcards():
-            # Convert Sigma wildcards (* and ?) to a regex pattern
+        if self.has_wildcards(value):
             pattern = ""
-            for part in value.parts:
+            for part in value:
                 if isinstance(part, str):
                     pattern += re.escape(part)
-                else:  # SigmaStringWildcard
-                    pattern += ".*" if part.type.name == "MANY" else "."
+                elif part == SpecialChars.WILDCARD_MULTI:
+                    pattern += ".*"
+                elif part == SpecialChars.WILDCARD_SINGLE:
+                    pattern += "."
             return field_proxy.ire(pattern)
 
-        return field_proxy.icontains(value.to_plain()) if "*" not in str(value) else field_proxy.ire(
-            re.escape(value.to_plain())
-        )
+        return field_proxy.icontains(value.to_plain())
 
     def convert_condition_field_eq_val_str_case_sensitive(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -249,13 +216,15 @@ class DrakvufSandboxBackend(Backend):
         field_proxy: FieldProxy = getattr(f, cond.field)
         value: SigmaString = cond.value
 
-        if value.contains_wildcards():
+        if self.has_wildcards(value):
             pattern = ""
-            for part in value.parts:
+            for part in value:
                 if isinstance(part, str):
                     pattern += re.escape(part)
-                else:
-                    pattern += ".*" if part.type.name == "MANY" else "."
+                elif part == SpecialChars.WILDCARD_MULTI:
+                    pattern += ".*"
+                elif part == SpecialChars.WILDCARD_SINGLE:
+                    pattern += "."
             return field_proxy.re(pattern)
 
         return field_proxy == value.to_plain()
@@ -263,7 +232,7 @@ class DrakvufSandboxBackend(Backend):
     def convert_condition_field_eq_val_num(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Condition:
-        return getattr(f, cond.field) == cond.value.to_num()
+        return getattr(f, cond.field) == cond.value.to_plain()
 
     def convert_condition_field_eq_val_bool(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -278,22 +247,23 @@ class DrakvufSandboxBackend(Backend):
     def convert_condition_field_eq_val_re(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Condition:
-        return getattr(f, cond.field).re(cond.value.regexp)
+        value: SigmaRegularExpression = cond.value
+        return getattr(f, cond.field).re(value.regexp.to_plain_regex())
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Condition:
-        # Expand CIDR to regex and use ire for matching
-        cidr_pattern = cond.value.to_regex().regexp
-        return getattr(f, cond.field).re(cidr_pattern)
+        value: SigmaCIDRExpression = cond.value
+        fp: FieldProxy = getattr(f, cond.field)
+        return fp.isin(value.expand())
 
     def convert_condition_field_compare_op_val(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Condition:
         op_map = {
-            "gt":  lambda fp, v: fp > v,
+            "gt": lambda fp, v: fp > v,
             "gte": lambda fp, v: fp >= v,
-            "lt":  lambda fp, v: fp < v,
+            "lt": lambda fp, v: fp < v,
             "lte": lambda fp, v: fp <= v,
         }
         field_proxy = getattr(f, cond.field)
@@ -305,12 +275,14 @@ class DrakvufSandboxBackend(Backend):
     def convert_condition_field_eq_field(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Condition:
-        raise NotImplementedError("Field-to-field comparison is not supported by the expr DSL")
+        return getattr(f, cond.field) == getattr(f, cond.value.field)
 
     def convert_condition_field_eq_val_timestamp_part(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Condition:
-        raise NotImplementedError("Timestamp part expressions are not supported by the expr DSL")
+        raise NotImplementedError(
+            "Timestamp part expressions are not supported by the expr DSL"
+        )
 
     def convert_condition_field_eq_query_expr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -334,29 +306,33 @@ class DrakvufSandboxBackend(Backend):
     def convert_condition_val_str(
         self, cond: ConditionValueExpression, state: ConversionState
     ) -> Condition:
-        raise NotImplementedError(
-            "Fieldless string conditions cannot be mapped to the expr DSL — "
-            "add a field mapping in your processing pipeline"
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Value only conditions not supported"
         )
 
     def convert_condition_val_num(
         self, cond: ConditionValueExpression, state: ConversionState
     ) -> Condition:
-        raise NotImplementedError("Fieldless numeric conditions are not supported")
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Value only conditions not supported"
+        )
 
     def convert_condition_val_re(
         self, cond: ConditionValueExpression, state: ConversionState
     ) -> Condition:
-        raise NotImplementedError("Fieldless regex conditions are not supported")
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Value only conditions not supported"
+        )
 
     def convert_condition_query_expr(
         self, cond: ConditionValueExpression, state: ConversionState
     ) -> Condition:
-        raise NotImplementedError("Bare query expressions are not supported")
-    
+        raise SigmaFeatureNotSupportedByBackendError(
+            "Value only conditions not supported"
+        )
 
+    # Correlation rules
 
-    
     def convert_correlation_event_count_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -374,9 +350,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_value_count_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -394,9 +369,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_temporal_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -414,9 +388,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_temporal_ordered_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -434,9 +407,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_extended_temporal_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -456,9 +428,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_extended_temporal_ordered_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -478,9 +449,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_value_sum_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -498,9 +468,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_value_avg_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -518,9 +487,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_value_percentile_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -538,9 +506,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
+        raise SigmaFeatureNotSupportedByBackendError
 
-    
     def convert_correlation_value_median_rule(
         self,
         rule: SigmaCorrelationRule,
@@ -558,8 +525,8 @@ class DrakvufSandboxBackend(Backend):
         Returns:
             Any: The converted data structure.
         """
-        raise NotImplementedError
-    
+        raise SigmaFeatureNotSupportedByBackendError
+
     def finalize_query_default(
         self, rule: SigmaRule, query: Any, index: int, state: ConversionState
     ) -> Any:
@@ -567,7 +534,8 @@ class DrakvufSandboxBackend(Backend):
         Finalize conversion result of a query. Handling of deferred query parts must be implemented by overriding
         this method.
         """
-        return query
+        if event_type := rule.custom_attributes.get("drakvuf_event_type"):
+            return (rule.title, event_type, query)
 
     def finalize_output_default(self, queries: list[Any]) -> Any:
         """

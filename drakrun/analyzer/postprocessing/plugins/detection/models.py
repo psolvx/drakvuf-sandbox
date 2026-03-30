@@ -27,6 +27,7 @@ class MemoryAction(StrEnum):
     READ = auto()
     PROTECT = auto()
 
+
 class ProcessAction(StrEnum):
     CREATE = auto()
     OPEN = auto()
@@ -68,6 +69,7 @@ class NetworkAction(StrEnum):
     RECEIVE = auto()
     DNS_QUERY = auto()
 
+
 class DllAction(StrEnum):
     DISCOVER = auto()
     LOAD = auto()
@@ -93,9 +95,9 @@ class Event(msgspec.Struct, kw_only=True, omit_defaults=True):
             return self._source_process
 
         if not self.pid:
-            logger.error(f"Missing pid for source_process lookup")
+            logger.error("Missing pid for source_process lookup")
             return None
-        
+
         # Try to find process by event ID first
         proc = context.process_tree.get_process_for_evtid(self.pid, self.evtid)
         # Fallback to getting the last process for this PID
@@ -151,6 +153,7 @@ Event sources:
 - Network - socketmon
 - Dll - apimon
 """
+
 
 class Call(Event):
     """Normalized apimon and syscall logs."""
@@ -231,19 +234,90 @@ class DllEvent(Event):
     dll_base: str = msgspec.field(name="DllBase", default="")
 
 
+class Confidence(StrEnum):
+    """Confidence level of a detection finding"""
+
+    low = auto()
+    medium = auto()
+    high = auto()
+
+
 class Finding(msgspec.Struct, kw_only=True, omit_defaults=True):
     """Detection finding."""
 
     title: str = ""
-    description: str = ""
-    confidence: str = ""
+    description: str | None = None
+    confidence: Confidence = Confidence.medium
+    evtid: int | None = None
+    # Process objects converted to dicts to avoid circular references during serialization
+    source_process: Dict[str, Any] | None = None
+    target_process: Dict[str, Any] | None = None
+    caused_by: List[Dict[str, Any]] = msgspec.field(default_factory=list)
 
-    source_pid: Optional[int] = None
-    target_pid: Optional[int] = None
-    method: str = ""
+    @classmethod
+    def from_events(
+        cls,
+        title: str,
+        *events: Event,
+        description: str | None = None,
+        confidence: Confidence = Confidence.medium,
+        source_process: Process | Dict[str, Any] | None = None,
+        target_process: Process | Dict[str, Any] | None = None,
+        evtid: int | None = None,
+    ) -> Finding:
+        """
+        Create a Finding from one or more Events, automatically extracting metadata.
 
-    source_seqid: Optional[int] = None
-    target_seqid: Optional[int] = None
-    evtid: Optional[int] = None
+        Args:
+            title: Finding title
+            *events: One or more events that caused this finding
+            description: Optional description
+            confidence: Confidence level, default medium
+            source_process: Override source process (Process or dict, auto-extracted from first event if None)
+            target_process: Override target process (Process or dict, auto-extracted from first event if None)
+            evtid: Override event ID (auto-extracted from first event if None)
 
-    caused_by: List[Event] = msgspec.field(default_factory=list)
+        Example:
+            Finding.from_events(
+                "Process Injection Detected",
+                call_event,
+                confidence=Confidence.high,
+                description="Injected code into remote process"
+            )
+        """
+        caused_by = list(events)
+
+        # Auto-extract metadata from first event if not provided
+        if events:
+            first = events[0]
+            if source_process is None:
+                source_process = first.source_process
+            if target_process is None:
+                target_process = first.target_process
+            if evtid is None:
+                evtid = first.evtid
+
+        return cls(
+            title=title,
+            description=description,
+            confidence=confidence,
+            source_process=source_process,
+            target_process=target_process,
+            evtid=evtid,
+            caused_by=caused_by,
+        )
+
+def make_serializable(obj: Any) -> Any:
+    logger.warning(f"type: {type(obj)}")
+    if isinstance(obj, Process):
+        res = obj.as_dict()
+    elif isinstance(obj, msgspec.Struct):
+        # {f: getattr(self, f) for f in self.__struct_fields__}
+        res = {f: make_serializable(getattr(obj, f)) for f in obj.__struct_fields__}
+    elif isinstance(obj, list):
+        res = [make_serializable(x) for x in obj]
+    else:
+        res = obj
+    logger.warning(type(res))
+    return res
+ 

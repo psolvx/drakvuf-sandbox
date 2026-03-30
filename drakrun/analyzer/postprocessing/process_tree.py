@@ -52,6 +52,10 @@ class Process:
         self.parent = new_parent
         self.ppid = new_parent.ppid
 
+    @property
+    def command_line(self) -> str:
+        return self.procname + " ".join(self.args)
+
 
 class ProcessTree:
     def __init__(self):
