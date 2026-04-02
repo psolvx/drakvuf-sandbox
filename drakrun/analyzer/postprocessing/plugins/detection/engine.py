@@ -18,8 +18,6 @@ from .models import Call, Event, Finding
 
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
-
 
 @dataclass
 class CallbackInfo:
@@ -27,7 +25,7 @@ class CallbackInfo:
     condition: Condition
     callback: callable
     rule_name: str
-    pass_to_callback: bool = False
+    pass_to_callback: bool = False # pass this class to callback as 2nd argument
 
 
 class DetectionEngine:
@@ -54,6 +52,8 @@ class DetectionEngine:
 
         # Type-only handlers: type -> [handlers]
         self._type_index: dict[Type, list[dict]] = defaultdict(list)
+        self.processed_events = 0
+        self.callbacks_called = 0
 
     def __enter__(self):
         return self
@@ -165,10 +165,12 @@ class DetectionEngine:
                 logger.error(f"Error finalizing rule {type(rule).__name__}: {e}")
 
         self._drain()
+        logger.info(f"Processed {self.processed_events} events, called {self.callbacks_called} callbacks")
 
     def _drain(self):
         """Depth-First processing of the queue with indexed filtering."""
         while self.queue:
+            self.processed_events += 1            
             item = self.queue.popleft()
 
             item_type = type(item)
@@ -191,6 +193,7 @@ class DetectionEngine:
                         results = handler(item, callback_info)
                     else:
                         results = handler(item)
+                    self.callbacks_called += 1
                     if results:
                         logger.debug(
                             f"Rule {rule_name}.{method_name} produced: {type(results).__name__ if not isinstance(results, list) else f'{len(results)} items'}"

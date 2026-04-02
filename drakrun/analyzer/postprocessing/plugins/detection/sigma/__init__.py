@@ -5,9 +5,8 @@ from drakrun.analyzer.postprocessing.plugins.detection.models import Event, Find
 
 logger = logging.getLogger(__name__)
 
-
 def sigma_callback(event: Event, info: CallbackInfo):
     logger.info(
-        f"sigma rule {info.name} matched event: {event} on condition {info.condition}"
+        f"sigma rule {info.rule_name} matched event: {event} on condition {info.condition}"
     )
     return Finding.from_events("Sigma rule match", event, description=info.rule_name)

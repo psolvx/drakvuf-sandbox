@@ -41,7 +41,6 @@ class MemoryEvents(BaseRule):
                 evtid=call.evtid,
                 timestamp=call.timestamp,
                 process_name=call.process_name,
-                source_pid=call.pid,
                 target_pid=call.target_pid,
                 base_address=base_address,
                 region_size=region_size,
@@ -62,11 +61,10 @@ class MemoryEvents(BaseRule):
 
         return MemoryEvent(
             action=MemoryAction.MAP,
-            pid=call.target_pid,
             evtid=call.evtid,
             timestamp=call.timestamp,
             process_name=call.process_name,
-            source_pid=call.pid,
+            pid=call.pid,
             target_pid=call.target_pid,
             base_address=base_address,
             region_size=call.dereferenced.get("ViewSize", 0x1000),
@@ -89,12 +87,11 @@ class MemoryEvents(BaseRule):
 
         return MemoryEvent(
             action=MemoryAction.EXECUTE,
-            pid=call.target_pid,
             evtid=call.evtid,
             timestamp=call.timestamp,
             process_name=call.process_name,
             base_address=start_address,
-            source_pid=call.pid,
+            pid=call.pid,
             target_pid=call.target_pid,
             target_tid=call.target_tid,
             region_size=0,
@@ -125,12 +122,11 @@ class MemoryEvents(BaseRule):
                 events.append(
                     MemoryEvent(
                         action=MemoryAction.EXECUTE,
-                        pid=call.target_pid,
                         evtid=call.evtid,
                         timestamp=call.timestamp,
                         process_name=call.process_name,
                         base_address=addr,
-                        source_pid=call.pid,
+                        pid=call.pid,
                         target_pid=call.target_pid,
                         target_tid=call.target_tid,
                         region_size=0,

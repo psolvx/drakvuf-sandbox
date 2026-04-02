@@ -30,7 +30,7 @@ class GenericProcessInjection(BaseRule):
         self.dirty_memory: Dict[int, IntervalTree] = {}
         # {target_tid: ThreadContext}
         self.thread_contexts: Dict[int, ThreadContext] = {}
-        # Track reported injections: (source_pid, target_pid, exec_address)
+        # Track reported injections: (pid, target_pid, exec_address)
         self.reported: Set[tuple[int, int, int]] = set()
 
     @on(MemoryEvent, f.action == MemoryAction.WRITE)
@@ -46,11 +46,11 @@ class GenericProcessInjection(BaseRule):
             event.base_address + event.region_size,
             event,
         )
-        # logger.debug(
-        #    f"Tracked dirty memory: PID {event.source_pid} -> PID {event.target_pid} "
-        #    f"at 0x{event.base_address:x}-0x{event.base_address + event.region_size:x} "
-        #    f"({event.region_size} bytes) via {event.action.name}"
-        # )
+        logger.debug(
+           f"Tracked dirty memory: PID {event.pid} -> PID {event.target_pid} "
+           f"at 0x{event.base_address:x}-0x{event.base_address + event.region_size:x} "
+           f"({event.region_size} bytes) via {event.action.name}"
+        )
 
     @on(Call, f.method == "NtSetContextThread")
     def track_set_context(self, call: Call) -> None:
@@ -116,12 +116,11 @@ class GenericProcessInjection(BaseRule):
             events.append(
                 MemoryEvent(
                     action=MemoryAction.EXECUTE,
-                    pid=call.target_pid or call.pid,
                     evtid=call.evtid,
                     timestamp=call.timestamp,
                     process_name=call.process_name,
                     base_address=addr,
-                    source_pid=call.pid,
+                    pid=call.pid,
                     target_pid=call.target_pid,
                     target_tid=call.target_tid,
                     region_size=0,
@@ -150,7 +149,7 @@ class GenericProcessInjection(BaseRule):
         interval = overlapping.pop()
         write_event: MemoryEvent = interval.data
 
-        finding_key = (write_event.source_pid, target_pid, exec_event.base_address)
+        finding_key = (write_event.pid, target_pid, exec_event.base_address)
         if finding_key in self.reported:
             return None
         self.reported.add(finding_key)

@@ -80,7 +80,7 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "OriginalFileName": None,
             "Product": None,
             "ParentUser": None,
-            "ParentProcessId": None,
+            "ParentProcessId": "source_process.parent.pid",
         },
     ),
     "process_termination": CategoryMapping(
@@ -101,11 +101,11 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "User": None,
             "ProcessGuid": None,
             "CreationUtcTime": None,
-            "CommandLine": None,
+            "CommandLine": "source_process.command_line",
             "IntegrityLevel": None,
             "MagicHeader": None,
-            "ParentCommandLine": None,
-            "ParentImage": None,
+            "ParentCommandLine": "source_process.parent.command_line",
+            "ParentImage": "source_process.parent.procname",
         },
     ),
     "file_change": CategoryMapping(
@@ -131,9 +131,9 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "IsExecutable": None,
             "Archived": None,
             "User": None,
-            "CommandLine": None,
-            "ParentImage": None,
-            "ParentCommandLine": None,
+            "CommandLine": "source_process.command_line",
+            "ParentImage": "source_process.parent.procname",
+            "ParentCommandLine": "source_process.parent.command_line",
         },
     ),
     "file_access": CategoryMapping(
@@ -142,9 +142,9 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "FileName": "file_name",
             "Image": "source_process.procname",
             "User": None,
-            "CommandLine": None,
-            "ParentImage": None,
-            "ParentCommandLine": None,
+            "CommandLine": "source_process.command_line",
+            "ParentImage": "source_process.parent.procname",
+            "ParentCommandLine": "source_process.parent.command_line",
             "Irp": None,
             "FileObject": None,
             "IssuingThreadId": None,
@@ -162,9 +162,9 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "OriginalFileName": None,
             "SourceFilename": None,
             "MagicHeader": None,
-            "CommandLine": None,
-            "ParentImage": None,
-            "ParentCommandLine": None,
+            "CommandLine": "source_process.command_line",
+            "ParentImage": "source_process.parent.procname",
+            "ParentCommandLine": "source_process.parent.command_line",
             "Irp": None,
             "FileObject": None,
             "FileKey": None,
@@ -274,7 +274,7 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "ImageLoaded": "dll_name",
             "ProcessId": "pid",
             "User": None,
-            "CommandLine": None,
+            "CommandLine": "source_process.command_line",
             "Hashes": None,
             "Signature": None,
             "SignatureStatus": None,
@@ -292,7 +292,7 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
         fields={
             "SourceImage": "source_process.procname",
             "TargetImage": "target_process.procname",
-            "SourceProcessId": "source_pid",
+            "SourceProcessId": "pid",
             "TargetProcessId": "target_pid",
             "StartAddress": "base_address",
             "NewThreadId": None,
@@ -319,7 +319,7 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
         fields={
             "SourceImage": "source_process.procname",
             "TargetImage": "target_process.procname",
-            "SourceProcessId": "source_pid",
+            "SourceProcessId": "pid",
             "TargetProcessId": "target_pid",
             "GrantedAccess": "protection",
             "CallTrace": None,
@@ -386,6 +386,13 @@ def _resolve_path(cls: type, path: str, _origin_cls: type = None) -> type:
                 f"'{traversed}' is {current!r}, not a type — "
                 f"cannot traverse into '.{part}'"
             )
+
+        # Special handling: Event.source_process and Event.target_process are Process objects
+        # (set dynamically in __post_init__, not in type hints)
+        from ...models import Event as EventType, Process
+        if part in ("source_process", "target_process"):
+            current = Process
+            continue
 
         # struct fields or dataclass fields
         hints = _get_type_hints_for(current)

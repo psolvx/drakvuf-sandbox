@@ -29,6 +29,9 @@ loggers:
     level: DEBUG
 
   drakrun.analyzer.postprocessing.plugins.detection.rules:
+    level: INFO
+
+  drakrun.analyzer.postprocessing.plugins.detection.sigma:
     level: DEBUG
 
 root:

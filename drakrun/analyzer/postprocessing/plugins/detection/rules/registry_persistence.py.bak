@@ -40,8 +40,8 @@ class RegistryInjectionRule(BaseRule):
             self.reported_keys.add(key_pair)
 
             return Finding(
-                source_seqid=call.source_seqid,
-                target_seqid=call.source_seqid,
+                seqid=call.seqid,
+                target_seqid=call.seqid,
                 evtid=call.raw.get("EventUID", 0),
                 title="AppCertDlls Injection",
                 description=(
@@ -87,8 +87,8 @@ class RegistryInjectionRule(BaseRule):
             bitness = "32-bit" if "WOW6432NODE" in key_upper else "64-bit"
 
             return Finding(
-                source_seqid=call.source_seqid,
-                target_seqid=call.source_seqid,
+                seqid=call.seqid,
+                target_seqid=call.seqid,
                 evtid=call.raw.get("EventUID", 0),
                 title="AppInit_DLLs Injection",
                 description=(
@@ -137,8 +137,8 @@ class RegistryInjectionRule(BaseRule):
             self.reported_keys.add(key_pair)
 
             return Finding(
-                source_seqid=call.source_seqid,
-                target_seqid=call.source_seqid,
+                seqid=call.seqid,
+                target_seqid=call.seqid,
                 evtid=call.raw.get("EventUID", 0),
                 title="COM Object Hijacking",
                 description=(
@@ -193,8 +193,8 @@ class RegistryInjectionRule(BaseRule):
             bitness = "32-bit" if "WOW6432NODE" in key_upper else "64-bit"
 
             return Finding(
-                source_seqid=call.source_seqid,
-                target_seqid=call.source_seqid,
+                seqid=call.seqid,
+                target_seqid=call.seqid,
                 evtid=call.raw.get("EventUID", 0),
                 title="IFEO Debugger Injection",
                 description=(
@@ -237,8 +237,8 @@ class RegistryInjectionRule(BaseRule):
             shim_type = "Custom" if "CUSTOM" in key_upper else "InstalledSDB"
 
             return Finding(
-                source_seqid=call.source_seqid,
-                target_seqid=call.source_seqid,
+                seqid=call.seqid,
+                target_seqid=call.seqid,
                 evtid=call.raw.get("EventUID", 0),
                 title="Application Shim Injection",
                 description=(
@@ -292,8 +292,8 @@ class RegistryPersistenceRule(BaseRule):
 
         if is_run_key:
             return Finding(
-                source_seqid=call.source_seqid,
-                target_seqid=call.source_seqid,
+                seqid=call.seqid,
+                target_seqid=call.seqid,
                 evtid=call.raw.get("EventUID", 0),
                 title=f"Registry Persistence: {run_type} Key",
                 description=(
@@ -325,8 +325,8 @@ class RegistryPersistenceRule(BaseRule):
 
             if any(val in value_upper for val in suspicious_values):
                 return Finding(
-                    source_seqid=call.source_seqid,
-                    target_seqid=call.source_seqid,
+                    seqid=call.seqid,
+                    target_seqid=call.seqid,
                     evtid=call.raw.get("EventUID", 0),
                     title="Winlogon Persistence",
                     description=(

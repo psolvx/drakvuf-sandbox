@@ -15,10 +15,8 @@ from .models import (
     NetworkEvent,
     ProcessAction,
     ProcessEvent,
+    Event
 )
-
-# Union type for all items to parse
-Item = Union[Call, FileEvent, NetworkEvent, DllEvent, ProcessEvent]
 
 logger = logging.getLogger(__name__)
 
@@ -82,11 +80,11 @@ def _preprocess_dict(raw: dict) -> dict:
                 dereferenced[key] = value
 
         if dereferenced:
-            raw["dereferenced"] = dereferenced
+            raw["Dereferenced"] = dereferenced
         if target_pid is not None:
-            raw["target_pid"] = target_pid
+            raw["TargetPID"] = target_pid
         if target_tid is not None:
-            raw["target_tid"] = target_tid
+            raw["TargetTID"] = target_tid
 
     return raw
 
@@ -94,7 +92,7 @@ def _preprocess_dict(raw: dict) -> dict:
 _decoder = msgspec.json.Decoder()
 
 
-def parse_entry(line: bytes) -> Optional[Item]:
+def parse_entry(line: bytes) -> Optional[Event]:
     """Parse a single JSON line into a Call or Event object."""
     try:
         raw = _decoder.decode(line)
@@ -173,7 +171,7 @@ def _parse_filetracer(raw: dict) -> FileEvent:
     action = _FILE_ACTION_MAP.get(method, FileAction.OPEN)
 
     raw = _preprocess_dict(raw)
-    raw["action"] = action
+    raw["Action"] = action
     return msgspec.convert(raw, FileEvent)
 
 
@@ -186,26 +184,24 @@ def _parse_procmon(raw: dict) -> Optional[ProcessEvent]:
         return None
 
     raw = _preprocess_dict(raw)
-    raw["action"] = ProcessAction.CREATE
-    raw["source_pid"] = raw.get("PID", 0)
+    raw["Action"] = ProcessAction.CREATE
+    raw["PID"] = raw.get("PID", 0)
 
     # Target PID is available as "NewPid" in procmon output
     target_pid = raw.get("NewPid")
-    if target_pid is None:
-        target_pid = raw.get("target_pid", 0)
-    raw["target_pid"] = target_pid if target_pid is not None else 0
+    raw["TargetPID"] = target_pid
 
     # Get and normalize command line
     # Remove the \??\ prefix from NT paths
     command_line = raw.get("CommandLine", "")
     if command_line.startswith("\\??\\"):
         command_line = command_line[4:]
-    raw["command_line"] = command_line
+    raw["CommandLine"] = command_line
 
     return msgspec.convert(raw, ProcessEvent)
 
 
-def parse_file(log_file: Union[str, Path]) -> Iterator[Item]:
+def parse_file(log_file: Union[str, Path]) -> Iterator[Event]:
     """Parse a log file and yield Call/Event objects."""
     log_path = Path(log_file)
 

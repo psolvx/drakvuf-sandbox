@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+import re
 
 import msgspec
 
@@ -50,9 +51,29 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
 
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
 
-            # Rules that were skipped and why
+            # Collect unique unmapped fields from skipped rules
+            unmapped_fields = set()
             for rule, error in backend.errors:
-                print(f"SKIP {rule.title}: {error}")
+                # Extract field name from error message like "No DRAKVUF event type mapping for source X"
+                error_str = str(error)
+                if "No drakvuf sandbox mapping for source" in error_str:
+                    # Parse logsource from error
+                    if "windows" in error_str:
+                        match = re.search(r'windows/([a-z_]+)', error_str)
+                        if match:
+                            unmapped_fields.add(f"logsource:{match.group(1)}")
+                elif "drakvuf sandbox mapping for sigma field" in error_str:
+                    # Field mapping error - extract field name
+                    match = re.search(r'No drakvuf sandbox mapping for sigma field (\w+)', error_str)
+                    if match:
+                        unmapped_fields.add(match.group(1))
+
+            if unmapped_fields:
+                logger.info(f"Unmapped fields ({len(unmapped_fields)}): {', '.join(sorted(unmapped_fields))}")
+
+            # Rules that were skipped and why
+            #for rule, error in backend.errors:
+            #    logger.debug(f"SKIP {rule.title}: {error}")
 
             logger.info(type(results[0]))
             log_tree(logger, results[0])
@@ -72,13 +93,13 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             logger.info("Processing log file...")
             stream = parse_file(drakmon_log_path)
 
-            for log_obj in stream:
-                engine.process(log_obj)
+            for evt in stream:
+                engine.process(evt)
 
     out_path = analysis_dir / "detections.json"
 
     encoder = msgspec.json.Encoder()
-    json_bytes = encoder.encode(make_serializable(context.findings))
+    json_bytes = encoder.encode(context.findings)
 
     with open(out_path, "wb") as f:
         f.write(json_bytes)

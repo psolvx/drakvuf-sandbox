@@ -81,7 +81,7 @@ class ProcessCreationRule(BaseRule):
             child_seqid = child_proc.seqid
 
         return Finding(
-            source_seqid=parent_seqid,
+            seqid=parent_seqid,
             target_seqid=child_seqid,
             evtid=evtid,
             title="Scheduled Task Execution",
@@ -131,7 +131,7 @@ class ProcessCreationRule(BaseRule):
             child_seqid = child_proc.seqid
 
         return Finding(
-            source_seqid=parent_seqid,
+            seqid=parent_seqid,
             target_seqid=child_seqid,
             evtid=evtid,
             title="WMI Process Creation",

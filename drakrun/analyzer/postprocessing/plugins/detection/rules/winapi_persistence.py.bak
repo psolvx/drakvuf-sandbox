@@ -18,7 +18,7 @@ class WinApiPersistenceRule(BaseRule):
     def __init__(self):
         # Track service creations by source process seqid
         self.reported_services: Set[int] = set()
-        # Track scheduled tasks: (source_seqid, task_name)
+        # Track scheduled tasks: (seqid, task_name)
         self.reported_tasks: Set[tuple] = set()
         # Track task files to avoid duplicates
         self.reported_task_files: Set[str] = set()
@@ -27,15 +27,15 @@ class WinApiPersistenceRule(BaseRule):
     @on(Call, f.method == "CreateServiceW")
     def detect_service_creation(self, call: Call, context) -> Optional[Finding]:
         """Detect service creation via Service Control Manager APIs."""
-        if call.source_seqid in self.reported_services:
+        if call.seqid in self.reported_services:
             return None
-        if call.source_seqid:
-            self.reported_services.add(call.source_seqid)
+        if call.seqid:
+            self.reported_services.add(call.seqid)
 
         # Get process info
         proc = (
-            context.process_tree.get_process(call.source_seqid)
-            if call.source_seqid
+            context.process_tree.get_process(call.seqid)
+            if call.seqid
             else None
         )
         proc_name = proc.procname if proc else "unknown"
@@ -45,8 +45,8 @@ class WinApiPersistenceRule(BaseRule):
         service_name = call.args.get("Arg1", "unknown")
 
         return Finding(
-            source_seqid=call.source_seqid,
-            target_seqid=call.source_seqid,
+            seqid=call.seqid,
+            target_seqid=call.seqid,
             evtid=call.evtid,
             title="Service Created via SCM",
             description=f"{proc_name} (PID {pid}) created service '{service_name}'",
@@ -62,8 +62,8 @@ class WinApiPersistenceRule(BaseRule):
         """Detect scheduled task registration via COM API."""
         # Get process info
         proc = (
-            context.process_tree.get_process(call.source_seqid)
-            if call.source_seqid
+            context.process_tree.get_process(call.seqid)
+            if call.seqid
             else None
         )
         proc_name = proc.procname if proc else "unknown"
@@ -79,7 +79,7 @@ class WinApiPersistenceRule(BaseRule):
                 task_name = parts[1].strip('"')
 
         # Check for duplicate
-        task_key = (call.source_seqid, task_name)
+        task_key = (call.seqid, task_name)
         if task_key in self.reported_tasks:
             return None
         self.reported_tasks.add(task_key)
@@ -104,7 +104,7 @@ class WinApiPersistenceRule(BaseRule):
                     break
 
         return Finding(
-            source_seqid=call.source_seqid,
+            seqid=call.seqid,
             target_seqid=target_seqid,
             evtid=call.evtid,
             title="Scheduled task registered",
@@ -130,7 +130,7 @@ class WinApiPersistenceRule(BaseRule):
             return None
 
         # Exclude benign system tasks
-        if call.source_seqid and context.is_benign(call.source_seqid):
+        if call.seqid and context.is_benign(call.seqid):
             return None
 
         # Check for duplicate
@@ -140,8 +140,8 @@ class WinApiPersistenceRule(BaseRule):
 
         # Get process info
         proc = (
-            context.process_tree.get_process(call.source_seqid)
-            if call.source_seqid
+            context.process_tree.get_process(call.seqid)
+            if call.seqid
             else None
         )
         proc_name = proc.procname if proc else "unknown"
@@ -155,8 +155,8 @@ class WinApiPersistenceRule(BaseRule):
                 task_name = parts[1]
 
         return Finding(
-            source_seqid=call.source_seqid,
-            target_seqid=call.source_seqid,
+            seqid=call.seqid,
+            target_seqid=call.seqid,
             evtid=call.evtid,
             title="Scheduled Task File Created",
             description=f"{proc_name} (PID {pid}) created task file '{task_name}'",
@@ -187,15 +187,15 @@ class WmiExecutionRule(BaseRule):
             return None
 
         # Only emit one finding per source process
-        if call.source_seqid in self.reported_wmi_sources:
+        if call.seqid in self.reported_wmi_sources:
             return None
-        if call.source_seqid:
-            self.reported_wmi_sources.add(call.source_seqid)
+        if call.seqid:
+            self.reported_wmi_sources.add(call.seqid)
 
         # Get process info
         proc = (
-            context.process_tree.get_process(call.source_seqid)
-            if call.source_seqid
+            context.process_tree.get_process(call.seqid)
+            if call.seqid
             else None
         )
         proc_name = proc.procname if proc else "unknown"
@@ -209,7 +209,7 @@ class WmiExecutionRule(BaseRule):
                 break
 
         return Finding(
-            source_seqid=call.source_seqid,
+            seqid=call.seqid,
             target_seqid=target_seqid,
             evtid=call.evtid,
             title="WMI Process Creation Requested",

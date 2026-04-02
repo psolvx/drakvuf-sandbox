@@ -18,8 +18,6 @@ from .models import (
     ProcessEvent,
     RegistryAction,
     RegistryEvent,
-    ThreadAction,
-    ThreadEvent,
 )
 from .rules.base import BaseRule, on
 
@@ -40,8 +38,6 @@ __all__ = [
     "MemoryAction",
     "ProcessEvent",
     "ProcessAction",
-    "ThreadEvent",
-    "ThreadAction",
     "RegistryEvent",
     "RegistryAction",
     "FileEvent",
