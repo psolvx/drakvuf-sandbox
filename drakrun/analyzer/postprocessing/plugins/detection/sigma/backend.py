@@ -32,7 +32,7 @@ from sigma.types import (
     SigmaCIDRExpression,
     SpecialChars,
 )
-from sigma.conversion.state import ConversionState
+from sigma.conversion.state import ConversionState, dataclass
 
 from ..expr import (
     f,
@@ -535,7 +535,7 @@ class DrakvufSandboxBackend(Backend):
         this method.
         """
         if event_type := rule.custom_attributes.get("drakvuf_event_type"):
-            return (rule.title, event_type, query)
+            return ConvertedRule(rule, event_type, query)
 
     def finalize_output_default(self, queries: list[Any]) -> Any:
         """
@@ -545,3 +545,9 @@ class DrakvufSandboxBackend(Backend):
         e.g. putting individual queries into a XML file.
         """
         return queries
+
+@dataclass
+class ConvertedRule:
+    rule: SigmaRule
+    event_type: type
+    query: Condition

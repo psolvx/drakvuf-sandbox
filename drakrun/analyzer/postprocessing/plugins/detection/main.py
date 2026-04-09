@@ -13,7 +13,7 @@ from .logging_config import setup_logging, log_tree
 from .parser import parse_file
 from . import registry
 from sigma.collection import SigmaCollection
-from .sigma.backend import DrakvufSandboxBackend
+from .sigma.backend import ConvertedRule, DrakvufSandboxBackend
 from .sigma.pipelines import get_pipelines
 from .sigma import sigma_callback
 
@@ -47,7 +47,7 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             rules_paths = [Path("/opt/sigma/rules/windows")]
             collection = SigmaCollection.load_ruleset(rules_paths)
 
-            results = backend.convert(collection)
+            results: list[ConvertedRule] = backend.convert(collection)
 
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
 
@@ -79,13 +79,13 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             log_tree(logger, results[0])
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
 
-            for name, event_type, condition in results:
+            for converted_rule in results:
                 engine.register_callback(
                     CallbackInfo(
-                        event_type=event_type,
-                        condition=condition,
+                        event_type=converted_rule.event_type,
+                        condition=converted_rule.query,
                         callback=sigma_callback,
-                        rule_name=name,
+                        rule=converted_rule.rule.name,
                         pass_to_callback=True,
                     )
                 )

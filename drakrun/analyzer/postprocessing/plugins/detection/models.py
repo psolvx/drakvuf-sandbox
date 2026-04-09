@@ -9,6 +9,7 @@ from enum import StrEnum, auto
 from typing import Any, Dict, List, Optional
 
 from msgspec import field, Struct
+from msgspec.structs import force_setattr
 from . import context
 
 import logging
@@ -66,7 +67,7 @@ class DllAction(StrEnum):
     LOAD = auto()
 
 
-class Event(Struct, kw_only=True, omit_defaults=True, dict=True):
+class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
     """Base class for events."""
 
     evtid: int = field(name="EventUID", default=0)
@@ -91,8 +92,8 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True):
             if not proc:
                 proc = context.process_tree.get_process(self.pid)
                 if proc:
-                    self.seqid = proc.seqid
-        self.source_process = proc
+                    force_setattr(self, "seqid", proc.seqid)
+        force_setattr(self, "source_process", proc)
 
         proc = None
         if self.target_pid:
@@ -100,8 +101,8 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True):
             if not proc:
                 proc = context.process_tree.get_process(self.target_pid)  
                 if proc:
-                    self.target_seqid = proc.seqid
-        self.target_process = proc
+                    force_setattr(self, "target_seqid", proc.seqid)
+        force_setattr(self, "target_process", proc)
 
         
 """
@@ -135,7 +136,7 @@ class MemoryEvent(Event):
     action: MemoryAction = MemoryAction.WRITE
     base_address: int = field(name="BaseAddress", default=0)
     region_size: int = field(name="RegionSize", default=0)
-    protection: str = field(name="Protection", default="")
+    protection: str = field(name="Protecon", default="")
 
 
 class RegistryEvent(Event):
