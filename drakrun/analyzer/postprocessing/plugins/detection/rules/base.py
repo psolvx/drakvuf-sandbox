@@ -7,14 +7,26 @@ from ..models import Finding
 
 class BaseRule(ABC):
     """
-    Base class for all rules.
+    Base class for all rules with configurable behavior.
     """
+
+    # Rule metadata (override in subclasses)
+    name: str = None  # Required
+    title: str = None
+    description: str = None
+    tags: list = []
+    author: str = None
+    id: str = None
+
+    # Reporting behavior
+    report_once: bool = True  # Report once per process, or on every match
+    per_process_instance: bool = False  # Create separate instance per process
 
     def finalize(self) -> Union[None, Finding, list[Finding]]:
         return None
 
 
-def on(item_type: Type, condition: Optional[Condition] = None):
+def on(event_type: Type, condition: Optional[Condition] = None):
     """
     Tags a method for subscription.
     Callback subscriptions are kept in function attribute:
@@ -39,7 +51,7 @@ def on(item_type: Type, condition: Optional[Condition] = None):
         if not hasattr(func, "_subscriptions"):
             func._subscriptions = []
 
-        func._subscriptions.append((item_type, condition))
+        func._subscriptions.append((event_type, condition))
         return func
 
     return decorator

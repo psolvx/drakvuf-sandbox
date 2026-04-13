@@ -204,6 +204,9 @@ class Finding(Event):
     description: str | None = None
     confidence: Confidence = Confidence.medium
     caused_by: List[Event] = field(default_factory=list)
+    tags: List[str] = field(default_factory=list)
+    author: str | None = None
+    rule_id: str | None = None
 
     @classmethod
     def from_events(
@@ -212,6 +215,9 @@ class Finding(Event):
         *events: Event,
         description: str | None = None,
         confidence: Confidence = Confidence.medium,
+        tags: list = [],
+        author: str | None = None,
+        rule_id: str | None = None,
         pid: Optional[int] = None,
         target_pid: Optional[int] = None,
         seqid: Optional[int] = None,
@@ -226,6 +232,9 @@ class Finding(Event):
             *events: One or more events that caused this finding
             description: Optional description
             confidence: Confidence level, default medium
+            tags: Rule tags
+            author: Rule author
+            rule_id: Rule ID
             pid: Override source process ID (auto-extracted from first event if None)
             target_pid: Override target process ID (auto-extracted from first event if None)
             seqid: Override source process seqid (auto-extracted from first event if None)
@@ -260,6 +269,9 @@ class Finding(Event):
             title=title,
             description=description,
             confidence=confidence,
+            tags=tags,
+            author=author,
+            rule_id=rule_id,
             pid=pid,
             target_pid=target_pid,
             seqid=seqid,

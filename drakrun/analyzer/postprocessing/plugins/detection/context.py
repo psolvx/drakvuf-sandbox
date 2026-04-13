@@ -1,11 +1,17 @@
 """GLobal analysis context for detection plugin. Initialized by engine."""
 
-from typing import Any
+from typing import Any, Set, Tuple, Dict
 
 from ...process_tree import ProcessTree, Process
 
 process_tree: ProcessTree = None
 findings = []
+
+# Track (rule_name, process_seqid) pairs to avoid duplicate findings
+reported_rule_matches: Set[Tuple[str, int]] = set()
+
+# Per-process rule instances: {rule_name: {seqid: rule_instance}}
+per_process_rule_instances: Dict[str, Dict[int, Any]] = {}
 
 
 def make_serializable(obj: Any) -> Any:

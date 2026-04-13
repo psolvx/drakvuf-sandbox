@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import inspect
 import logging
 from collections import defaultdict, deque
-from typing import Any, Type, Union
+from typing import Protocol, Optional, List, Any, Type, Union
 from ..plugin_base import PostprocessContext
 from . import context
 from .expr import Condition
@@ -19,13 +19,37 @@ from .models import Call, Event, Finding
 
 logger = logging.getLogger(__name__)
 
-@dataclass
+
+class RuleProtocol(Protocol):
+    """Unified interface for all rule types (Sigma and Python rules)."""
+
+    name: str  # Rule identifier
+    title: Optional[str] = None  # Human-readable title
+    description: Optional[str] = None  # Detailed description
+    tags: List[str] = []  # Rule tags/categories
+    author: Optional[str] = None  # Rule author
+    id: Optional[str] = None  # Rule ID (e.g., Sigma UUID)
+
+    # Configuration for Python rules
+    report_once: bool = False  # If True, report only once per process
+    per_process_instance: bool = False  # If True, create separate instance per seqid
+
+
+@dataclass(frozen=True)
 class CallbackInfo:
     event_type: Type[Event]
     condition: Condition
     callback: callable
-    rule_name: str
-    pass_to_callback: bool = False # pass this class to callback as 2nd argument
+    rule: RuleProtocol  # Changed: now uses unified protocol
+    pass_to_callback: bool = False  # pass this class to callback as 2nd argument
+    report_once: bool = True
+    per_process_instance: bool = False
+
+
+    @property
+    def rule_name(self) -> str:
+        """Convenience property for backward compatibility."""
+        return self.rule.title if hasattr(self.rule, "title") else self.rule.name
 
 
 class DetectionEngine:
@@ -54,6 +78,7 @@ class DetectionEngine:
         self._type_index: dict[Type, list[dict]] = defaultdict(list)
         self.processed_events = 0
         self.callbacks_called = 0
+        self.max_queue_size = 100000  # Safety limit to prevent infinite loops
 
     def __enter__(self):
         return self
@@ -71,7 +96,7 @@ class DetectionEngine:
         """
         self.rules.append(rule_instance)
         rule_name = type(rule_instance).__name__
-        logger.info(f"Registering rule: {rule_name}")
+        logger.debug(f"Registering rule: {rule_name}")
 
         subscription_count = 0
         for name, method in inspect.getmembers(
@@ -84,15 +109,11 @@ class DetectionEngine:
                             event_type=item_type,
                             condition=condition,
                             callback=method,
-                            rule_name=rule_name,
+                            rule=rule_instance,
                         )
                     )
-                    filter_desc = f" with {condition}" if condition else ""
-                    logger.info(
-                        f"  - {rule_name}.{name} -> {item_type.__name__}{filter_desc}"
-                    )
                     subscription_count += 1
-        logger.info(
+        logger.debug(
             f"Rule {rule_name} registered with {subscription_count} subscription(s)"
         )
 
@@ -137,15 +158,12 @@ class DetectionEngine:
         """Add handler to the appropriate index."""
         if item_type == Call:
             self._call_index[key].append(callback_info)
-            logger.info(f"    indexed on Call.method={key}")
         elif issubclass(item_type, Event):
             # Key by (event_type, action)
             self._event_index[(item_type, key)].append(callback_info)
-            logger.info(f"    indexed on {item_type.__name__}.action={key}")
         else:
             # Fallback to type index
             self._type_index[item_type].append(callback_info)
-            logger.info(f"    indexed on {item_type.__name__}")
 
     def process(self, item: Event):
         """Main entry point for streaming logs."""
@@ -169,8 +187,19 @@ class DetectionEngine:
 
     def _drain(self):
         """Depth-First processing of the queue with indexed filtering."""
+        iteration_count = 0
+        max_iterations = 10000000  # Safety limit
+
         while self.queue:
-            self.processed_events += 1            
+            iteration_count += 1
+            if iteration_count > max_iterations:
+                logger.error(f"Processing exceeded maximum iterations ({max_iterations}), breaking to prevent infinite loop")
+                break
+
+            if self.processed_events % 10000 == 0:
+                logger.info(f"Processed {self.processed_events} events, queue size: {len(self.queue)}")
+
+            self.processed_events += 1
             item = self.queue.popleft()
 
             item_type = type(item)
@@ -178,11 +207,17 @@ class DetectionEngine:
             # Get candidates using index
             candidates = self._get_candidates(item, item_type)
 
+            # DEBUG: Log when we have many candidates for a single event
+            if len(candidates) > 100:
+                logger.warning(f"Event {self.processed_events} ({item_type.__name__}) has {len(candidates)} candidates")
+
             for callback_info in candidates:
                 handler = callback_info.callback
-                rule_name = callback_info.rule_name
-                method_name = callback_info.callback.__name__
                 condition = callback_info.condition
+
+                # DEBUG: Log which callback we're about to check
+                #if self.processed_events >= 745655:
+                #    logger.info(f"Checking callback: {callback_info.rule_name}, {item}")
 
                 # Apply expression filter
                 if condition is not None and not condition.evaluate(item):
@@ -193,15 +228,14 @@ class DetectionEngine:
                         results = handler(item, callback_info)
                     else:
                         results = handler(item)
+
                     self.callbacks_called += 1
                     if results:
-                        logger.debug(
-                            f"Rule {rule_name}.{method_name} produced: {type(results).__name__ if not isinstance(results, list) else f'{len(results)} items'}"
-                        )
-                        logger.debug(f"Results: {results}")
                         self._process_results(results)
 
                 except Exception as e:
+                    rule_name = callback_info.rule_name
+                    method_name = callback_info.callback.__name__
                     logger.exception(f"Error in rule {rule_name}.{method_name}: {e}")
 
     def _get_candidates(self, item: Event, item_type: Type) -> list[CallbackInfo]:
@@ -210,17 +244,19 @@ class DetectionEngine:
         seen_handlers = set()
 
         # Type-only handlers
-        for callback_info in self._type_index[item_type]:
-            h_id = id(callback_info)
-            if h_id not in seen_handlers:
-                candidates.append(callback_info)
-                seen_handlers.add(h_id)
+        if item_type in self._type_index:
+            for callback_info in self._type_index[item_type]:
+                h_id = id(callback_info)
+                if h_id not in seen_handlers:
+                    candidates.append(callback_info)
+                    seen_handlers.add(h_id)
 
         # Indexed handlers
-        if item_type == Call:
+        elif item_type == Call:
             # Call is indexed by method
-            if item.method in self._call_index:
-                for callback_info in self._call_index[item.method]:
+            call_handlers = self._call_index.get(item.method)
+            if call_handlers:
+                for callback_info in call_handlers:
                     h_id = id(callback_info)
                     if h_id not in seen_handlers:
                         candidates.append(callback_info)
@@ -228,9 +264,10 @@ class DetectionEngine:
 
         elif isinstance(item, Event):
             # other Events are indexed by (type, action)
-            key = (type(item), item.action)
-            if key in self._event_index:
-                for callback_info in self._event_index[key]:
+            key = (item_type, item.action)
+            event_handlers = self._event_index.get(key)
+            if event_handlers:
+                for callback_info in event_handlers:
                     h_id = id(callback_info)
                     if h_id not in seen_handlers:
                         candidates.append(callback_info)

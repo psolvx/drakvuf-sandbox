@@ -14,7 +14,110 @@ Usage:
 from __future__ import annotations
 
 import re
-from typing import Any, Tuple
+from typing import Any, Tuple, Dict, Set
+
+try:
+    import hyperscan
+    HYPERSCAN_AVAILABLE = True
+except ImportError:
+    HYPERSCAN_AVAILABLE = False
+
+
+class MultiPatternMatcher:
+    """Efficient multi-pattern regex matching using Hyperscan or fallback."""
+
+    def __init__(self):
+        self._patterns: Dict[str, int] = {}  # pattern -> condition_id
+        self._conditions: Dict[int, 'FieldCondition'] = {}  # condition_id -> condition
+        self._hs_db = None
+        self._hs_scratch = None
+        self._next_id = 0
+        self._db_built = False  # Track if database has been built
+
+    def add_pattern(self, pattern: str, condition: 'FieldCondition') -> int:
+        """Add a regex pattern and return its ID."""
+        if pattern not in self._patterns:
+            pattern_id = self._next_id
+            self._patterns[pattern] = pattern_id
+            self._conditions[pattern_id] = condition
+            self._next_id += 1
+            self._db_built = False  # Mark database as needing rebuild
+        return self._patterns[pattern]
+
+    def _build_hyperscan(self):
+        """Build Hyperscan database once if available."""
+        if self._db_built or not HYPERSCAN_AVAILABLE or not self._patterns:
+            return
+
+        try:
+            patterns = list(self._patterns.keys())
+            flags = [hyperscan.HS_FLAG_CASELESS | hyperscan.HS_FLAG_DOTALL] * len(patterns)
+            ids = list(self._patterns.values())
+
+            self._hs_db = hyperscan.Database()
+            self._hs_db.compile(
+                expressions=patterns,
+                ids=ids,
+                elements=len(patterns),
+                flags=flags
+            )
+            self._hs_scratch = hyperscan.Scratch(self._hs_db)
+            self._db_built = True
+        except Exception as e:
+            # Fallback to standard regex if Hyperscan fails
+            print(f"Warning: Hyperscan initialization failed: {e}, falling back to standard regex")
+            self._hs_db = None
+            self._hs_scratch = None
+            self._db_built = True  # Don't try again
+
+    def match(self, text: str) -> Set[int]:
+        """Match all patterns against text and return set of matching pattern IDs."""
+        if not text:
+            return set()
+
+        # Build Hyperscan database once on first use
+        if not self._db_built:
+            self._build_hyperscan()
+
+        if self._hs_db is not None and self._hs_scratch is not None:
+            return self._hs_match(text)
+
+        # Fallback to standard regex
+        return self._regex_match(text)
+
+    def _hs_match(self, text: str) -> Set[int]:
+        """Match using Hyperscan."""
+        matches = set()
+
+        def on_match(id, start, end, flags, context):
+            matches.add(id)
+
+        try:
+            self._hs_db.scan(
+                text.encode('utf-8', errors='ignore'),
+                self._hs_scratch,
+                on_match,
+                None
+            )
+        except Exception:
+            pass  # Handle encoding errors gracefully
+
+        return matches
+
+    def _regex_match(self, text: str) -> Set[int]:
+        """Fallback to standard regex matching."""
+        matches = set()
+        for pattern, pattern_id in self._patterns.items():
+            try:
+                if re.search(pattern, text, re.IGNORECASE):
+                    matches.add(pattern_id)
+            except re.error:
+                pass
+        return matches
+
+
+# Global multi-pattern matcher for all regex patterns
+_multi_pattern_matcher = MultiPatternMatcher()
 
 
 def _get_nested_value(obj: Any, path: Tuple[str, ...]) -> Any:
@@ -55,12 +158,24 @@ class Condition:
 class FieldCondition(Condition):
     """Condition comparing a field to a value."""
 
-    __slots__ = ("path", "op", "value")
+    __slots__ = ("path", "op", "value", "_compiled_regex", "_pattern_id")
 
     def __init__(self, path: Tuple[str, ...], op: str, value: Any):
         self.path = path
         self.op = op
         self.value = value
+        self._pattern_id = None
+        # Pre-compile regex patterns for performance
+        self._compiled_regex = None
+        if op in ("re", "ire"):
+            flags = re.IGNORECASE if op == "ire" else 0
+            try:
+                self._compiled_regex = re.compile(value, flags)
+                # Register with global multi-pattern matcher for all regex patterns
+                self._pattern_id = _multi_pattern_matcher.add_pattern(value, self)
+            except re.error:
+                # If regex is invalid, keep it None and handle at evaluation time
+                pass
 
     def evaluate(self, obj: Any) -> bool:
         actual = _get_nested_value(obj, self.path)
@@ -75,6 +190,11 @@ class FieldCondition(Condition):
 
         op = self.op
         expected = self.value
+
+        # Fast path for regex patterns using multi-pattern matcher
+        if op in ("re", "ire") and self._pattern_id is not None and isinstance(actual, str):
+            matches = _multi_pattern_matcher.match(actual)
+            return self._pattern_id in matches
 
         match op:
             case "exact":
@@ -108,11 +228,17 @@ class FieldCondition(Condition):
             case "in":
                 return actual in expected
             case "re":
-                return isinstance(actual, str) and bool(re.search(expected, actual))
+                if not isinstance(actual, str):
+                    return False
+                if self._compiled_regex:
+                    return bool(self._compiled_regex.search(actual))
+                return bool(re.search(expected, actual))
             case "ire":
-                return isinstance(actual, str) and bool(
-                    re.search(expected, actual, re.IGNORECASE)
-                )
+                if not isinstance(actual, str):
+                    return False
+                if self._compiled_regex:
+                    return bool(self._compiled_regex.search(actual))
+                return bool(re.search(expected, actual, re.IGNORECASE))
             case _:
                 raise ValueError(f"Unknown operator: {op}")
 

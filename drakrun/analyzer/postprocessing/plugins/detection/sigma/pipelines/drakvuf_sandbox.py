@@ -287,6 +287,9 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "Product": None,
         },
     ),
+}
+
+"""
     "create_remote_thread": CategoryMapping(
         event_type=MemoryEvent,
         fields={
@@ -332,7 +335,7 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "SourceCommandLine": None,
         },
     ),
-}
+"""
 
 
 # Validation magic #
