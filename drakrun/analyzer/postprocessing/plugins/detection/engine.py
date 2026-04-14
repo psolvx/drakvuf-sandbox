@@ -1,9 +1,10 @@
 """
 Detection engine for behavioral analysis.
 
-Uses simple indexing:
-- Call: indexed by method name
-- Event: indexed by action value
+Uses dynamic field-based indexing:
+- Exact match index: any field with exact value comparison
+- Hyperscan index: regex patterns per field
+- Type index: fallback for non-indexable conditions
 """
 
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from collections import defaultdict, deque
 from typing import Protocol, Optional, List, Any, Type, Union
 from ..plugin_base import PostprocessContext
 from . import context
-from .expr import Condition
+from .expr import Condition, extract_indexable_atoms
 from .models import Call, Event, Finding
 
 
@@ -68,14 +69,20 @@ class DetectionEngine:
         self.queue = deque()
         self.rules = []
 
-        # Call index: method -> [handlers]
-        self._call_index: dict[str, list[dict]] = defaultdict(list)
-
-        # Event index: (event_type, action) -> [handlers]
-        self._event_index: dict[tuple[Type, Any], list[dict]] = defaultdict(list)
-
         # Type-only handlers: type -> [handlers]
         self._type_index: dict[Type, list[dict]] = defaultdict(list)
+
+        # Dynamic field index: {event_type: {field_name: {field_value: [handlers]}}}
+        self._field_index: dict[Type, dict[str, dict[str, list[CallbackInfo]]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(list))
+        )
+
+        # Hyperscan index per field: {event_type: {field_name: MultiPatternMatcher}}
+        from .expr import MultiPatternMatcher
+        self._hyperscan_index: dict[Type, dict[str, MultiPatternMatcher]] = defaultdict(
+            lambda: defaultdict(MultiPatternMatcher)
+        )
+
         self.processed_events = 0
         self.callbacks_called = 0
         self.max_queue_size = 100000  # Safety limit to prevent infinite loops
@@ -120,39 +127,64 @@ class DetectionEngine:
     def register_callback(self, callback_info: CallbackInfo):
         """
         Registers a callback function for an Event with optional Condition.
+
+        Registers under ALL applicable indexes for OR conditions.
+        Registers under best index for AND conditions.
+        Falls back to type-only index if no indexable atoms.
         """
-        # Determine index based on type and condition
-        index_key = self._get_index_key(
-            callback_info.event_type, callback_info.condition
-        )
-        if index_key is not None:
-            self._add_to_index(callback_info.event_type, index_key, callback_info)
-        else:
+        if callback_info.condition is None:
+            # No condition - use type index
+            self._type_index[callback_info.event_type].append(callback_info)
+            return
+
+        # Extract all indexable atoms from condition
+        atoms = extract_indexable_atoms(callback_info.condition)
+
+        if not atoms:
+            # No indexable atoms - use type index
+            self._type_index[callback_info.event_type].append(callback_info)
+            return
+
+        # Register under each indexable atom
+        registered = False
+        for atom in atoms:
+            hint = atom.get_index_hint()
+            if hint:
+                field_name, field_value = hint
+                if self._register_under_field_index(
+                    callback_info.event_type, field_name, field_value, callback_info
+                ):
+                    registered = True
+
+        # If couldn't register under any field index, use type index
+        if not registered:
             self._type_index[callback_info.event_type].append(callback_info)
 
-    def _get_index_key(self, item_type: Type, condition: Condition | None) -> Any:
+    def _register_under_field_index(
+        self, item_type: Type, field_name: str, field_value: Any, callback_info: CallbackInfo
+    ) -> bool:
         """
-        Extract index key from condition.
-        Returns the method name for Call or action value for other Events.
+        Register callback under a specific field index.
+
+        Supports:
+        - Dynamic field indexes: any field with exact match
+        - Hyperscan indexes: regex patterns per field
+
+        Returns True if successfully registered, False otherwise.
         """
-        if condition is None:
-            return None
+        # Check if field_value is a hyperscan pattern marker
+        if isinstance(field_value, str) and field_value.startswith("regex:"):
+            pattern_id = int(field_value.split(":")[1])
 
-        hint = condition.get_index_hint()
-        if hint is None:
-            return None
+            # Register in hyperscan index for this field
+            hs_matcher = self._hyperscan_index[item_type][field_name]
+            hs_matcher.add_callback_for_pattern(pattern_id, callback_info)
+            return True
 
-        field_name, field_value = hint
-
-        # For Call, index on 'method'
-        if item_type == Call and field_name == "method":
-            return field_value
-
-        # For other Events, index on 'action'
-        elif issubclass(item_type, Event) and field_name == "action":
-            return field_value
-
-        return None
+        # Dynamic field index for exact matches
+        # Register any field with exact match
+        self._field_index[item_type][field_name][str(field_value)].append(callback_info)
+        return True
 
     def _add_to_index(self, item_type: Type, key: Any, callback_info: CallbackInfo):
         """Add handler to the appropriate index."""
@@ -240,38 +272,46 @@ class DetectionEngine:
 
     def _get_candidates(self, item: Event, item_type: Type) -> list[CallbackInfo]:
         """Get candidate handlers for an item using indexes."""
+        from .expr import _get_nested_value
         candidates = []
         seen_handlers = set()
 
-        # Type-only handlers
+        def add_handler(handler):
+            h_id = id(handler)
+            if h_id not in seen_handlers:
+                candidates.append(handler)
+                seen_handlers.add(h_id)
+
+        # Type-only handlers (always checked)
         if item_type in self._type_index:
             for callback_info in self._type_index[item_type]:
-                h_id = id(callback_info)
-                if h_id not in seen_handlers:
-                    candidates.append(callback_info)
-                    seen_handlers.add(h_id)
+                add_handler(callback_info)
 
-        # Indexed handlers
-        elif item_type == Call:
-            # Call is indexed by method
-            call_handlers = self._call_index.get(item.method)
-            if call_handlers:
-                for callback_info in call_handlers:
-                    h_id = id(callback_info)
-                    if h_id not in seen_handlers:
-                        candidates.append(callback_info)
-                        seen_handlers.add(h_id)
+        # Dynamic field indexes (exact matches)
+        if item_type in self._field_index:
+            for field_name, field_values in self._field_index[item_type].items():
+                # Support nested field access: "args.Name" -> ["args", "Name"]
+                path_tuple = tuple(field_name.split("."))
+                field_value = _get_nested_value(item, path_tuple)
 
-        elif isinstance(item, Event):
-            # other Events are indexed by (type, action)
-            key = (item_type, item.action)
-            event_handlers = self._event_index.get(key)
-            if event_handlers:
-                for callback_info in event_handlers:
-                    h_id = id(callback_info)
-                    if h_id not in seen_handlers:
-                        candidates.append(callback_info)
-                        seen_handlers.add(h_id)
+                if field_value is not None:
+                    str_value = str(field_value)
+                    if str_value in field_values:
+                        for callback_info in field_values[str_value]:
+                            add_handler(callback_info)
+
+        # Hyperscan indexes (regex patterns per field)
+        if item_type in self._hyperscan_index:
+            for field_name, hs_matcher in self._hyperscan_index[item_type].items():
+                # Support nested field access
+                path_tuple = tuple(field_name.split("."))
+                field_value = _get_nested_value(item, path_tuple)
+
+                if isinstance(field_value, str):
+                    matching_ids = hs_matcher.match(field_value)
+                    for pattern_id in matching_ids:
+                        for callback_info in hs_matcher.get_callbacks_for_pattern(pattern_id):
+                            add_handler(callback_info)
 
         return candidates
 

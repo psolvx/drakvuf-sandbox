@@ -16,6 +16,10 @@ from sigma.collection import SigmaCollection
 from .sigma.backend import ConvertedRule, DrakvufSandboxBackend
 from .sigma.pipelines import get_pipelines
 from .sigma import sigma_callback, SigmaRuleAdapter
+from sympy.logic.boolalg import to_nnf
+import sys 
+
+sys.setrecursionlimit(3000)
 
 logger = logging.getLogger(__name__)
 setup_logging()
@@ -44,7 +48,8 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                 collect_errors=True,
             )
 
-            rules_paths = [Path("/opt/sigma/rules/windows/process_creation")]
+            # TODO: config
+            rules_paths = [Path("/opt/sigma/rules/windows/")]
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
@@ -75,8 +80,6 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             #for rule, error in backend.errors:
             #    logger.debug(f"SKIP {rule.title}: {error}")
 
-            logger.info(type(results[0]))
-            log_tree(logger, results[0])
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
 
             for converted_rule in results:

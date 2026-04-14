@@ -14,7 +14,9 @@ Usage:
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from typing import Any, Tuple, Dict, Set
+from sympy.logic.boolalg import Boolean, And, Or, Not, BooleanFunction, false, true 
 
 try:
     import hyperscan
@@ -29,6 +31,7 @@ class MultiPatternMatcher:
     def __init__(self):
         self._patterns: Dict[str, int] = {}  # pattern -> condition_id
         self._conditions: Dict[int, 'FieldCondition'] = {}  # condition_id -> condition
+        self._pattern_callbacks: Dict[int, list] = defaultdict(list)  # pattern_id -> [callbacks]
         self._hs_db = None
         self._hs_scratch = None
         self._next_id = 0
@@ -43,6 +46,14 @@ class MultiPatternMatcher:
             self._next_id += 1
             self._db_built = False  # Mark database as needing rebuild
         return self._patterns[pattern]
+
+    def add_callback_for_pattern(self, pattern_id: int, callback_info: Any) -> None:
+        """Register a callback for an existing pattern ID."""
+        self._pattern_callbacks[pattern_id].append(callback_info)
+
+    def get_callbacks_for_pattern(self, pattern_id: int) -> list:
+        """Get all callbacks registered for a pattern ID."""
+        return self._pattern_callbacks.get(pattern_id, [])
 
     def _build_hyperscan(self):
         """Build Hyperscan database once if available."""
@@ -116,7 +127,8 @@ class MultiPatternMatcher:
         return matches
 
 
-# Global multi-pattern matcher for all regex patterns
+# Global multi-pattern matcher for evaluation fast path
+# Used by FieldCondition.evaluate() for efficient regex matching
 _multi_pattern_matcher = MultiPatternMatcher()
 
 
@@ -135,8 +147,13 @@ def _get_nested_value(obj: Any, path: Tuple[str, ...]) -> Any:
     return value
 
 
-class Condition:
+class Condition(Boolean):
     """Base class for filter conditions."""
+
+    # SymPy-required attributes
+    is_Atom = True
+    is_Symbol = False
+    is_Not = False
 
     def __and__(self, other: Condition) -> AndCondition:
         return AndCondition(self, other)
@@ -153,6 +170,148 @@ class Condition:
     def get_index_hint(self) -> Tuple[str, Any] | None:
         """Return (field_name, value) if this condition can use an index."""
         return None
+
+    def is_indexable(self) -> bool:
+        """Check if this condition can be indexed."""
+        return False
+
+
+def _is_condition_indexable(condition: Condition) -> bool:
+    """
+    Check if a condition is indexable.
+    Easy to extend - add more types here as needed.
+    """
+    return condition.is_indexable()
+
+
+def _selectivity_score(condition: Condition) -> int:
+    """
+    Score a condition's selectivity (higher = more selective).
+    Used to pick best atom from AND conditions.
+
+    Scoring:
+    - Exact match on method/action: 100 (most selective)
+    - Exact match on other field: 70
+    - Regex on method/action: 50
+    - Regex on other field: 30
+    """
+    if isinstance(condition, FieldCondition) and len(condition.path) == 1:
+        field_name = condition.path[0]
+
+        # Exact matches
+        if condition.op == "exact":
+            if field_name in ("method", "action"):
+                return 100  # Most selective
+            return 70  # Still selective
+
+        # Regex patterns
+        if condition.op in ("re", "ire"):
+            if field_name in ("method", "action"):
+                return 50  # Less selective than exact
+            return 30  # Least selective
+
+    return 0
+
+
+def extract_indexable_atoms(condition: Condition) -> list[Condition]:
+    """
+    Extract indexable atoms from a condition for registration.
+
+    Strategy:
+    - AND: Pick ONE best atom (can be selective, non-indexable children skipped)
+    - OR: Collect ALL atoms (must be exhaustive, any non-indexable branch → entire OR non-indexable)
+
+    Returns list of indexable atomic conditions.
+    Empty list means condition should use type-only index.
+    """
+    if isinstance(condition, AndCondition):
+        # AND: Pick best indexable atom
+        # Non-indexable children are skipped (false short-circuits AND anyway)
+        best_atom = None
+        best_score = -1
+
+        for arg in condition.args:
+            if isinstance(arg, AndCondition):
+                # Nested AND: recurse
+                child_atoms = extract_indexable_atoms(arg)
+                if child_atoms:
+                    atom = child_atoms[0]
+                    score = _selectivity_score(atom)
+                    if score > best_score:
+                        best_atom = atom
+                        best_score = score
+
+            elif isinstance(arg, OrCondition):
+                # OR inside AND: need to collect all atoms from OR
+                child_atoms = extract_indexable_atoms(arg)
+                if not child_atoms:
+                    # OR branch is non-indexable, skip
+                    continue
+                # Pick best from this OR
+                for atom in child_atoms:
+                    score = _selectivity_score(atom)
+                    if score > best_score:
+                        best_atom = atom
+                        best_score = score
+
+            elif isinstance(arg, NotCondition):
+                # Negation: non-indexable, skip
+                continue
+
+            else:
+                # Atomic condition
+                if _is_condition_indexable(arg):
+                    score = _selectivity_score(arg)
+                    if score > best_score:
+                        best_atom = arg
+                        best_score = score
+
+        return [best_atom] if best_atom else []
+
+    elif isinstance(condition, OrCondition):
+        # OR: Collect ALL indexable atoms
+        # If ANY branch is non-indexable, entire OR is non-indexable
+        atoms = []
+
+        for arg in condition.args:
+            if isinstance(arg, OrCondition):
+                # Nested OR: recurse
+                child_atoms = extract_indexable_atoms(arg)
+                if not child_atoms:
+                    # Nested OR is non-indexable, entire OR is non-indexable
+                    return []
+                atoms.extend(child_atoms)
+
+            elif isinstance(arg, AndCondition):
+                # AND inside OR: recurse to get best atom
+                child_atoms = extract_indexable_atoms(arg)
+                if not child_atoms:
+                    # AND branch is non-indexable, entire OR is non-indexable
+                    return []
+                atoms.extend(child_atoms)
+
+            elif isinstance(arg, NotCondition):
+                # Negation: non-indexable, entire OR is non-indexable
+                return []
+
+            else:
+                # Atomic condition
+                if not _is_condition_indexable(arg):
+                    # Non-indexable atom, entire OR is non-indexable
+                    return []
+                atoms.append(arg)
+
+        return atoms
+
+    elif isinstance(condition, NotCondition):
+        # Negation: non-indexable
+        return []
+
+    else:
+        # Atomic condition
+        if _is_condition_indexable(condition):
+            return [condition]
+        return []
 
 
 class FieldCondition(Condition):
@@ -171,7 +330,7 @@ class FieldCondition(Condition):
             flags = re.IGNORECASE if op == "ire" else 0
             try:
                 self._compiled_regex = re.compile(value, flags)
-                # Register with global multi-pattern matcher for all regex patterns
+                # Register with global multi-pattern matcher for evaluation fast path
                 self._pattern_id = _multi_pattern_matcher.add_pattern(value, self)
             except re.error:
                 # If regex is invalid, keep it None and handle at evaluation time
@@ -191,10 +350,16 @@ class FieldCondition(Condition):
         op = self.op
         expected = self.value
 
-        # Fast path for regex patterns using multi-pattern matcher
+        # Fast path for regex patterns using global multi-pattern matcher
         if op in ("re", "ire") and self._pattern_id is not None and isinstance(actual, str):
             matches = _multi_pattern_matcher.match(actual)
             return self._pattern_id in matches
+
+        # Fallback regex matching using pre-compiled regex
+        if op in ("re", "ire") and isinstance(actual, str):
+            if self._compiled_regex:
+                return bool(self._compiled_regex.search(actual))
+            return bool(re.search(expected, actual, re.IGNORECASE if op == "ire" else 0))
 
         match op:
             case "exact":
@@ -243,95 +408,119 @@ class FieldCondition(Condition):
                 raise ValueError(f"Unknown operator: {op}")
 
     def get_index_hint(self) -> Tuple[str, Any] | None:
-        # Only exact matches on top-level fields can use index
+        """Return (field_name, value) or (field_name, "regex:PATTERN_ID")."""
+        # Exact matches on single fields
         if self.op == "exact" and len(self.path) == 1:
             return (self.path[0], self.value)
+
+        # Regex patterns - mark for hyperscan indexing
+        if self.op in ("re", "ire") and len(self.path) == 1:
+            if self._pattern_id is not None:
+                return (self.path[0], f"regex:{self._pattern_id}")
+
         return None
+
+    def is_indexable(self) -> bool:
+        """Check if this condition can be indexed."""
+        return False
+        # Exact matches on single fields
+        if self.op == "exact" and len(self.path) == 1:
+            return True
+
+        # Regex patterns on single fields (using hyperscan)
+        if self.op in ("re", "ire") and len(self.path) == 1:
+            return True
+
+        return False
 
     def __repr__(self) -> str:
         path_str = ".".join(self.path)
         return f"({path_str} {self.op} {self.value!r})"
 
+  
+class AndCondition(Condition, BooleanFunction):
+    """Logical AND of two conditions - inherits from both Condition and And."""
+    zero = false
+    identity = true
+    is_Atom = False  # Compound expression, not atomic
 
-class AndCondition(Condition):
-    """Logical AND of two conditions."""
+    def __new__(cls, *conditions):
+        return BooleanFunction.__new__(cls, *conditions)
 
-    __slots__ = ("left", "right")
-
-    def __init__(self, left: Condition, right: Condition):
-        self.left = left
-        self.right = right
-
-    def evaluate(self, obj: Any) -> bool:
-        # Iterative evaluation to avoid recursion on deeply nested AND chains
-        stack = [self]
-        while stack:
-            condition = stack.pop()
-            if isinstance(condition, AndCondition):
-                stack.append(condition.left)
-                stack.append(condition.right)
-            else:
-                result = condition.evaluate(obj)
-                if not result:
-                    return False
-        return True
-
+    def evaluate(self, obj: Any) -> bool:  
+        stack = [self]  
+        while stack:  
+            condition = stack.pop()  
+            if isinstance(condition, AndCondition):  
+                stack.extend(condition.args)
+            else:  
+                result = condition.evaluate(obj)  
+                if not result:  
+                    return False  
+        return True  
+    
     def get_index_hint(self) -> Tuple[str, Any] | None:
-        # Prefer "method" field for indexing, otherwise take first available
-        left_hint = self.left.get_index_hint()
-        right_hint = self.right.get_index_hint()
-
-        if right_hint and right_hint[0] == "method":
-            return right_hint
-        if left_hint and left_hint[0] == "method":
-            return left_hint
-        return left_hint or right_hint
+        """Return best index hint from AND condition."""
+        atoms = extract_indexable_atoms(self)
+        if atoms:
+            return atoms[0].get_index_hint()
+        return None
 
     def __repr__(self) -> str:
-        return f"({self.left} & {self.right})"
-
-
-class OrCondition(Condition):
+        if len(self.args) == 2:
+            return f"({self.args[0]} & {self.args[1]})"
+        return "({})".format(" & ".join(str(arg) for arg in self.args))
+  
+class OrCondition(Condition, BooleanFunction):
     """Logical OR of two conditions."""
 
-    __slots__ = ("left", "right")
+    zero = false
+    identity = true
+    is_Atom = False  # Compound expression, not atomic
 
-    def __init__(self, left: Condition, right: Condition):
-        self.left = left
-        self.right = right
+    def __new__(cls, *conditions):
+        return BooleanFunction.__new__(cls, *conditions)
 
-    def evaluate(self, obj: Any) -> bool:
-        # Iterative evaluation to avoid recursion on deeply nested OR chains
-        stack = [self]
-        while stack:
-            condition = stack.pop()
-            if isinstance(condition, OrCondition):
-                # Evaluate right first (due to stack LIFO)
-                stack.append(condition.left)
-                stack.append(condition.right)
-            else:
-                result = condition.evaluate(obj)
-                if result:
-                    return True
-        return False
-
+    def evaluate(self, obj: Any) -> bool:  
+        stack = [self]  
+        while stack:  
+            condition = stack.pop()  
+            if isinstance(condition, OrCondition):  
+                stack.extend(condition.args)  
+            else:  
+                result = condition.evaluate(obj)  
+                if result:  
+                    return True  
+        return False  
+    
     def __repr__(self) -> str:
-        return f"({self.left} | {self.right})"
+        if len(self.args) == 2:
+            return f"({self.args[0]} | {self.args[1]})"
+        return "({})".format(" | ".join(str(arg) for arg in self.args))
 
-
-class NotCondition(Condition):
+    def get_index_hint(self) -> Tuple[str, Any] | None:
+        """Return index hint for OR condition (returns first available, or None)."""
+        atoms = extract_indexable_atoms(self)
+        if atoms:
+            # Return first atom's hint (engine will register under ALL atoms)
+            return atoms[0].get_index_hint()
+        return None
+  
+class NotCondition(Condition, BooleanFunction):
     """Logical NOT of a condition."""
+    zero = true
+    identity = false
+    is_Atom = False  # Compound expression, not atomic
 
-    __slots__ = ("inner",)
+    def __new__(cls, *condition):
+        return BooleanFunction.__new__(cls, *condition)
 
-    def __init__(self, inner: Condition):
-        self.inner = inner
-
-    def evaluate(self, obj: Any) -> bool:
-        return not self.inner.evaluate(obj)
-
+    def evaluate(self, obj: Any) -> bool:  
+        return not self.args[0].evaluate(obj)
+    
     def __repr__(self) -> str:
-        return f"~{self.inner}"
+        return f"~{self.args[0]}"
+
 
 
 class FieldProxy:

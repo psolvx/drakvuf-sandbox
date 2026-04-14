@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import StrEnum, auto
 from typing import Any, Dict, List, Optional
 
-from msgspec import field, Struct
+from msgspec import field, Struct, StructMeta
 from msgspec.structs import force_setattr
 from . import context
 
