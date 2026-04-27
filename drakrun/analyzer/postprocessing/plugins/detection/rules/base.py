@@ -2,7 +2,7 @@ from abc import ABC
 from typing import Callable, Optional, Type, Union
 
 from ..expr import Condition
-from ..models import Finding
+from ..models import Finding, RegistrySetEvent
 
 
 class BaseRule(ABC):
@@ -44,7 +44,7 @@ def on(event_type: Type, condition: Optional[Condition] = None):
       @on(MemoryEvent, f.action == MemoryAction.WRITE)
 
       # Complex filtering (not indexed, uses expression)
-      @on(RegistryEvent, f.key_path.icontains("\\Run"))
+      @on(RegistrySetEvent, f.target_object.icontains("\\Run"))
     """
 
     def decorator(func: Callable):

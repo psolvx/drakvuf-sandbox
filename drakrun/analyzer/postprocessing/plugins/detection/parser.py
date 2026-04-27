@@ -8,14 +8,19 @@ import msgspec
 
 from .models import (
     Call,
-    DllEvent,
-    FileAction,
-    FileEvent,
-    NetworkAction,
-    NetworkEvent,
-    ProcessAction,
-    ProcessEvent,
-    Event
+    Event,
+    # Sigma category-specific events
+    ProcessCreationEvent,
+    FileCreateEvent,
+    FileDeleteEvent,
+    FileChangeEvent,
+    FileAccessEvent,
+    FileRenameEvent,
+    RegistrySetEvent,
+    RegistryDeleteEvent,
+    NetworkConnectionEvent,
+    DnsQueryEvent,
+    ImageLoadEvent,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,21 +110,25 @@ def parse_entry(line: bytes) -> Optional[Event]:
         raw = _preprocess_dict(raw)
 
         match (plugin, event):
+            # Syscall and apimon (api_called) create Call events
             case ("syscall", _):
                 return msgspec.convert(raw, Call)
-
             case ("apimon", "api_called"):
                 return msgspec.convert(raw, Call)
 
+            # apimon dll_discovered creates ImageLoadEvent
             case ("apimon", "dll_discovered"):
-                return msgspec.convert(raw, DllEvent)
+                return msgspec.convert(raw, ImageLoadEvent)
 
+            # procmon creates ProcessCreationEvent
             case ("procmon", _):
                 return _parse_procmon(raw)
 
+            # socketmon creates network events
             case ("socketmon", _):
                 return _parse_socketmon(raw)
 
+            # filetracer creates file events
             case ("filetracer", _):
                 return _parse_filetracer(raw)
 
@@ -127,78 +136,60 @@ def parse_entry(line: bytes) -> Optional[Event]:
                 return None
 
     except msgspec.DecodeError as e:
-        logger.exception(f"Failed to decode entry: {e}")
+        logger.exception(f"Failed to decode entry: {line} {e}", exc_info=True)
         return None
     except Exception as e:
-        logger.exception(f"Failed to parse entry: {e}")
+        logger.exception(f"Failed to parse entry: {line} {e}", exc_info=True)
         return None
 
 
-def _parse_socketmon(raw: dict) -> Optional[NetworkEvent]:
-    """Parse socketmon entry."""
+def _parse_socketmon(raw: dict) -> Optional[Event]:
+    """Parse socketmon entry - returns category-specific network events."""
     method = raw.get("Method", "")
 
     if method == "DnsQueryEx":
-        action = NetworkAction.DNS_QUERY
-    elif "Tcp" in method:
-        action = NetworkAction.CONNECT
-    elif "Udp" in method:
-        action = NetworkAction.SEND
+        return msgspec.convert(raw, DnsQueryEvent)
+    elif "Tcp" in method or "Udp" in method:
+        return msgspec.convert(raw, NetworkConnectionEvent)
     else:
         return None
 
-    raw = _preprocess_dict(raw)
-    raw["action"] = action
-    return msgspec.convert(raw, NetworkEvent)
 
-
-_FILE_ACTION_MAP: dict[str, FileAction] = {
-    "NtCreateFile": FileAction.CREATE,
-    "NtOpenFile": FileAction.OPEN,
-    "NtReadFile": FileAction.READ,
-    "NtWriteFile": FileAction.WRITE,
-    "NtDeleteFile": FileAction.DELETE,
-    "NtQueryAttributesFile": FileAction.QUERY,
-    "NtQueryFullAttributesFile": FileAction.QUERY,
-    "NtQueryInformationFile": FileAction.QUERY,
-    "NtSetInformationFile": FileAction.MODIFY,
-}
-
-
-def _parse_filetracer(raw: dict) -> FileEvent:
-    """Parse filetracer entry."""
+def _parse_filetracer(raw: dict) -> Event:
+    """Parse filetracer entry - returns category-specific file events."""
     method = raw.get("Method", "")
-    action = _FILE_ACTION_MAP.get(method, FileAction.OPEN)
 
-    raw = _preprocess_dict(raw)
-    raw["Action"] = action
-    return msgspec.convert(raw, FileEvent)
+    # Map methods to event types
+    if method == "NtCreateFile":
+        event_class = FileCreateEvent
+    elif method == "NtDeleteFile":
+        event_class = FileDeleteEvent
+    elif method == "NtSetInformationFile":
+        event_class = FileChangeEvent
+    elif method in ("NtQueryAttributesFile", "NtQueryFullAttributesFile"):
+        event_class = FileAccessEvent
+    elif method == "NtOpenFile":
+        event_class = FileAccessEvent  # Open is a type of access
+    else:
+        return None
+
+    return msgspec.convert(raw, event_class)
 
 
-def _parse_procmon(raw: dict) -> Optional[ProcessEvent]:
-    """Parse procmon entry for process creation events."""
+def _parse_procmon(raw: dict) -> Optional[ProcessCreationEvent]:
+    """Parse procmon entry - returns ProcessCreationEvent."""
     method = raw.get("Method", "")
 
     # Only parse process creation methods
     if method not in ("NtCreateUserProcess", "NtCreateProcessEx"):
         return None
 
-    raw = _preprocess_dict(raw)
-    raw["Action"] = ProcessAction.CREATE
-    raw["PID"] = raw.get("PID", 0)
-
-    # Target PID is available as "NewPid" in procmon output
-    target_pid = raw.get("NewPid")
-    raw["TargetPID"] = target_pid
-
-    # Get and normalize command line
-    # Remove the \??\ prefix from NT paths
+    # Normalize command line - remove \??\ prefix from NT paths
     command_line = raw.get("CommandLine", "")
     if command_line.startswith("\\??\\"):
-        command_line = command_line[4:]
-    raw["CommandLine"] = command_line
+        raw["CommandLine"] = command_line[4:]
 
-    return msgspec.convert(raw, ProcessEvent)
+    return msgspec.convert(raw, ProcessCreationEvent)
 
 
 def parse_file(log_file: Union[str, Path]) -> Iterator[Event]:

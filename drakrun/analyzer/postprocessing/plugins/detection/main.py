@@ -17,7 +17,7 @@ from .sigma.backend import ConvertedRule, DrakvufSandboxBackend
 from .sigma.pipelines import get_pipelines
 from .sigma import sigma_callback, SigmaRuleAdapter
 from sympy.logic.boolalg import to_nnf
-import sys 
+import sys
 
 sys.setrecursionlimit(3000)
 
@@ -49,36 +49,72 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             )
 
             # TODO: config
-            rules_paths = [Path("/opt/sigma/rules/windows/")]
+            rules_paths = [Path("/opt/sigma/rules/windows/"),
+                           Path("/opt/sigma/rules-emerging-threats/"),
+                           Path("/opt/sigma/rules-threat-hunting/windows/"),
+                            Path("/opt/sigma-rules/rules/")
+                        ]
+            rules_paths = [Path("/opt/sigma/rules/windows/test/")]
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
 
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
+            logger.info(f"{results[0]}")
 
-            # Collect unique unmapped fields from skipped rules
-            unmapped_fields = set()
+            # Collect detailed statistics about unsupported rules
+            unsupported_by_category = {}  # logsource -> count
+            unsupported_by_field = {}  # field -> count
+            unsupported_by_other = 0  # other errors
+
             for rule, error in backend.errors:
-                # Extract field name from error message like "No DRAKVUF event type mapping for source X"
                 error_str = str(error)
+
+                # Categorize by logsource (missing event type)
                 if "No drakvuf sandbox mapping for source" in error_str:
-                    # Parse logsource from error
-                    if "windows" in error_str:
-                        match = re.search(r'windows/([a-z_]+)', error_str)
-                        if match:
-                            unmapped_fields.add(f"logsource:{match.group(1)}")
-                elif "drakvuf sandbox mapping for sigma field" in error_str:
-                    # Field mapping error - extract field name
+                    # Extract service or category from the SigmaLogSource
+                    service_match = re.search(r"service='([a-z_-]+)'", error_str)
+                    category_match = re.search(r"category='([a-z_-]+)'", error_str)
+                    if service_match:
+                        category = f"logsource:{service_match.group(1)}"
+                        unsupported_by_category[category] = unsupported_by_category.get(category, 0) + 1
+                    elif category_match:
+                        category = f"logsource:{category_match.group(1)}"
+                        unsupported_by_category[category] = unsupported_by_category.get(category, 0) + 1
+
+                # Categorize by missing field
+                elif "No drakvuf sandbox mapping for sigma field" in error_str:
                     match = re.search(r'No drakvuf sandbox mapping for sigma field (\w+)', error_str)
                     if match:
-                        unmapped_fields.add(match.group(1))
+                        field = match.group(1)
+                        unsupported_by_field[field] = unsupported_by_field.get(field, 0) + 1
 
-            if unmapped_fields:
-                logger.info(f"Unmapped fields ({len(unmapped_fields)}): {', '.join(sorted(unmapped_fields))}")
+                # Other errors
+                else:
+                    unsupported_by_other += 1
 
-            # Rules that were skipped and why
-            #for rule, error in backend.errors:
-            #    logger.debug(f"SKIP {rule.title}: {error}")
+            # Log statistics
+            total_rules = len(collection.rules)
+            converted_rules = len(results)
+            unsupported_rules = len(backend.errors)
+
+            logger.info(f"Sigma rule conversion complete:")
+            logger.info(f"  Total rules: {total_rules}")
+            logger.info(f"  Converted: {converted_rules} ({100*converted_rules/total_rules:.1f}%)")
+            logger.info(f"  Unsupported: {unsupported_rules} ({100*unsupported_rules/total_rules:.1f}%)")
+
+            if unsupported_by_category:
+                logger.info(f"Unsupported by category ({len(unsupported_by_category)} categories, {sum(unsupported_by_category.values())} rules):")
+                for category, count in sorted(unsupported_by_category.items()):
+                    logger.info(f"  {category}: {count} rules")
+
+            if unsupported_by_field:
+                logger.info(f"Unsupported by field ({len(unsupported_by_field)} fields, {sum(unsupported_by_field.values())} rules):")
+                for field, count in sorted(unsupported_by_field.items(), key=lambda x: -x[1])[:10]:  # Top 10
+                    logger.info(f"  {field}: {count} rules")
+
+            if unsupported_by_other:
+                logger.info(f"Other errors: {unsupported_by_other} rules")
 
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
 

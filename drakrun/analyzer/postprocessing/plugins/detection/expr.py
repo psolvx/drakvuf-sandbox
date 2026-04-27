@@ -175,6 +175,14 @@ class Condition(Boolean):
         """Check if this condition can be indexed."""
         return False
 
+    def __hash__(self) -> int:
+        """Make conditions hashable for SymPy's internal operations."""
+        return hash((type(self).__name__, id(self)))
+
+    def __eq__(self, other: object) -> bool:
+        """Conditions are compared by identity."""
+        return self is other
+
 
 def _is_condition_indexable(condition: Condition) -> bool:
     """
@@ -336,6 +344,20 @@ class FieldCondition(Condition):
                 # If regex is invalid, keep it None and handle at evaluation time
                 pass
 
+    def __hash__(self) -> int:
+        """Hash based on path, op, and value (if hashable)."""
+        try:
+            return hash((self.path, self.op, self.value))
+        except TypeError:
+            # Value is not hashable (e.g., list, dict), use identity
+            return Condition.__hash__(self)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare fields and values."""
+        if not isinstance(other, FieldCondition):
+            return False
+        return self.path == other.path and self.op == other.op and self.value == other.value
+
     def evaluate(self, obj: Any) -> bool:
         actual = _get_nested_value(obj, self.path)
 
@@ -422,7 +444,6 @@ class FieldCondition(Condition):
 
     def is_indexable(self) -> bool:
         """Check if this condition can be indexed."""
-        return False
         # Exact matches on single fields
         if self.op == "exact" and len(self.path) == 1:
             return True

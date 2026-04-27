@@ -12,6 +12,7 @@ import inspect
 import logging
 from collections import defaultdict, deque
 from typing import Protocol, Optional, List, Any, Type, Union
+
 from ..plugin_base import PostprocessContext
 from . import context
 from .expr import Condition, extract_indexable_atoms
@@ -137,8 +138,12 @@ class DetectionEngine:
             self._type_index[callback_info.event_type].append(callback_info)
             return
 
-        # Extract all indexable atoms from condition
-        atoms = extract_indexable_atoms(callback_info.condition)
+        # Convert to NNF for proper atom extraction
+        # NNF ensures flat structure (no nested negations, AND/OR only)
+        nnf_condition = callback_info.condition.to_nnf()
+
+        # Extract all indexable atoms from NNF condition
+        atoms = extract_indexable_atoms(nnf_condition)
 
         if not atoms:
             # No indexable atoms - use type index

@@ -29,44 +29,6 @@ class MemoryAction(StrEnum):
     PROTECT = auto()
 
 
-class ProcessAction(StrEnum):
-    CREATE = auto()
-    OPEN = auto()
-    TERMINATE = auto()
-    SUSPEND = auto()
-    RESUME = auto()
-
-
-class RegistryAction(StrEnum):
-    CREATE = auto()
-    OPEN = auto()
-    QUERY = auto()
-    SET = auto()
-    DELETE = auto()
-
-
-class FileAction(StrEnum):
-    CREATE = auto()
-    OPEN = auto()
-    READ = auto()
-    WRITE = auto()
-    DELETE = auto()
-    QUERY = auto()
-    MODIFY = auto()
-
-
-class NetworkAction(StrEnum):
-    CONNECT = auto()
-    SEND = auto()
-    RECEIVE = auto()
-    DNS_QUERY = auto()
-
-
-class DllAction(StrEnum):
-    DISCOVER = auto()
-    LOAD = auto()
-
-
 class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
     """Base class for events."""
 
@@ -80,6 +42,36 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
     seqid: Optional[int] = field(name="SeqID", default=None)
     target_seqid: Optional[int] = field(name="TargetSeqID", default=None)
 
+    @classmethod
+    def from_call(
+        cls,
+        call: Call,
+        **kwargs,
+    ) -> Event:
+        """
+        Create a new event from a Call event, copying common fields.
+
+        Used by detection rules to transform Call events into category-specific events.
+
+        Args:
+            call: Source Call event to copy fields from
+            **kwargs: Additional fields to override or add
+
+        Example:
+            CreateRemoteThreadEvent.from_call(
+                call_event,
+                start_address=call_event.args.get("StartRoutine", 0),
+            )
+        """
+        return cls(
+            evtid=call.evtid,
+            timestamp=call.timestamp,
+            pid=call.pid,
+            target_pid=call.target_pid,
+            target_tid=call.target_tid,
+            process_name=call.process_name,
+            **kwargs
+        )
 
     def __post_init__(self):
         """
@@ -99,7 +91,7 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
         if self.target_pid:
             proc = context.process_tree.get_process_for_evtid(self.target_pid, self.evtid)
             if not proc:
-                proc = context.process_tree.get_process(self.target_pid)  
+                proc = context.process_tree.get_process(self.target_pid)
                 if proc:
                     force_setattr(self, "target_seqid", proc.seqid)
         force_setattr(self, "target_process", proc)
@@ -137,56 +129,6 @@ class MemoryEvent(Event):
     base_address: int = field(name="BaseAddress", default=0)
     region_size: int = field(name="RegionSize", default=0)
     protection: str = field(name="Protecon", default="")
-
-
-class RegistryEvent(Event):
-    """Registry operation event."""
-
-    action: RegistryAction = RegistryAction.SET
-    key_path: str = field(name="KeyPath", default="")
-    value_name: str = field(name="ValueName", default="")
-    value_type: str = field(name="ValueType", default="")
-    value_data: str = field(name="ValueData", default="")
-
-
-class ProcessEvent(Event):
-    """Process operation event from procmon."""
-
-    action: ProcessAction = ProcessAction.CREATE
-    command_line: str = field(name="CommandLine", default="")
-    exit_status: Optional[int] = field(name="ExitStatus", default="")
-
-
-class FileEvent(Event):
-    """File operation event from filetracer."""
-
-    action: FileAction = FileAction.OPEN
-    file_name: str = field(name="FileName", default="")
-    file_handle: str = field(name="FileHandle", default="")
-    status: str = field(name="Status", default="")
-    desired_access: str = field(name="DesiredAccess", default="")
-    method: str = field(name="Method", default="")
-
-
-class NetworkEvent(Event):
-    """Network operation event from socketmon."""
-
-    action: NetworkAction = NetworkAction.CONNECT
-    protocol: str = field(name="Protocol", default="")
-    local_ip: str = field(name="LocalIp", default="")
-    local_port: int = field(name="LocalPort", default=0)
-    remote_ip: str = field(name="RemoteIp", default="")
-    remote_port: int = field(name="RemotePort", default=0)
-    dns_name: str = field(name="DnsName", default="")
-    method: str = field(name="Method", default="")
-
-
-class DllEvent(Event):
-    """DLL load event from apimon."""
-
-    action: DllAction = DllAction.DISCOVER
-    dll_name: str = field(name="DllName", default="")
-    dll_base: str = field(name="DllBase", default="")
 
 
 class Confidence(StrEnum):
@@ -279,6 +221,121 @@ class Finding(Event):
             evtid=evtid,
             caused_by=caused_by,
         )
+
+# ===== Sigma Category-Specific Events =====
+# These events are designed specifically for sigma rules, one event per category
+# They do NOT have action fields - each event type represents a single sigma category
+# They only include fields that DRAKVUF can actually populate
+
+
+class ProcessCreationEvent(Event):
+    """Process creation event for sigma rules (process_creation category)."""
+
+    # Fields populated by parser from procmon logs
+    command_line: str = field(name="CommandLine", default="")
+
+
+class FileCreateEvent(Event):
+    """File creation event for sigma rules (file_create category)."""
+
+    target_filename: str = field(name="FileName", default="")
+
+
+class FileDeleteEvent(Event):
+    """File deletion event for sigma rules (file_delete category)."""
+
+    target_filename: str = field(name="FileName", default="")
+
+
+class FileChangeEvent(Event):
+    """File change event for sigma rules (file_change category)."""
+
+    target_filename: str = field(name="FileName", default="")
+
+
+class FileAccessEvent(Event):
+    """File access event for sigma rules (file_access category)."""
+
+    file_name: str = field(name="FileName", default="")
+
+
+class FileRenameEvent(Event):
+    """File rename event for sigma rules (file_rename category)."""
+
+    target_filename: str = field(name="FileName", default="")
+
+
+class RegistrySetEvent(Event):
+    """Registry set event for sigma rules (registry_set category)."""
+
+    target_object: str = field(name="KeyPath", default="")
+    details: str = field(name="ValueData", default="")
+
+
+class RegistryDeleteEvent(Event):
+    """Registry delete event for sigma rules (registry_delete category)."""
+
+    target_object: str = field(name="KeyPath", default="")
+    details: str = field(name="ValueData", default="")
+
+
+class NetworkConnectionEvent(Event):
+    """Network connection event for sigma rules (network_connection category)."""
+
+    destination_ip: str = field(name="RemoteIp", default="")
+    destination_port: int = field(name="RemotePort", default=0)
+    destination_hostname: str = field(name="DnsName", default="")
+    source_ip: str = field(name="LocalIp", default="")
+    source_port: int = field(name="LocalPort", default=0)
+    protocol: str = field(name="Protocol", default="")
+
+
+class DnsQueryEvent(Event):
+    """DNS query event for sigma rules (dns_query category)."""
+
+    query_name: str = field(name="DnsName", default="")
+
+
+class ImageLoadEvent(Event):
+    """DLL/image load event for sigma rules (image_load category)."""
+
+    image_loaded: str = field(name="DllName", default="")
+
+
+class CreateRemoteThreadEvent(Event):
+    """Create remote thread event for sigma rules (create_remote_thread category)."""
+
+    source_image: str = field(default="")
+    target_image: str = field(default="")
+    source_process_id: int = field(default=0)
+    target_process_id: int = field(default=0)
+    start_address: int = field(default=0)
+    new_thread_id: int = field(default=0)
+    source_command_line: str = field(default="")
+    source_parent_image: str = field(default="")
+    source_parent_command_line: str = field(default="")
+    target_command_line: str = field(default="")
+    target_parent_image: str = field(default="")
+    target_parent_command_line: str = field(default="")
+
+
+class ProcessAccessEvent(Event):
+    """Process access event for sigma rules (process_access category)."""
+
+    source_image: str = field(default="")
+    target_image: str = field(default="")
+    source_process_id: int = field(default=0)
+    target_process_id: int = field(default=0)
+    granted_access: str = field(default="")
+    source_command_line: str = field(default="")
+
+
+class PowerShellScriptEvent(Event):
+    """PowerShell script event for sigma rules (powershell logsource category)."""
+
+    script_content: str = field(default="")
+    from_module: str = field(name="FromModule", default="")
+
 
 def make_serializable(obj: Any) -> Any:
     logger.warning(f"type: {type(obj)}")
