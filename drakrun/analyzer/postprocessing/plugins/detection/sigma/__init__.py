@@ -15,8 +15,6 @@ class SigmaRuleAdapter:
     """Adapts a Sigma rule to the RuleProtocol interface."""
 
     rule: SigmaRule
-    report_once: bool = True  # Sigma rules default to report once
-    per_process_instance: bool = False  # Sigma rules are callbacks, no instance
 
     @property
     def name(self) -> str:

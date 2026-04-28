@@ -8,6 +8,7 @@ from ..models import (
     CreateRemoteThreadEvent,
     ProcessAccessEvent,
     PowerShellScriptEvent,
+    Finding
 )
 from ..registry import rule
 from .base import BaseRule, on
@@ -70,27 +71,30 @@ class CallTransformers(BaseRule):
         #if "powershell" not in from_module_lower and "system.management.automation" not in from_module_lower:
         #    return None
 
-        # Extract script content from arguments (usually Arg1)
-        # Arguments come as "Arg0=0x...", "Arg1=0x...:content", etc.
+        # Extract script content from arguments
+        # Format: '0x166c10e1780:"content"' or '0x166c10d47b0:"C:\\\\path"'
         script_content = ""
         for i in range(len(call.args)):
             arg_key = f"Arg{i}"
             if arg_key in call.args:
                 arg_value = call.args[arg_key]
-                # Extract the actual string value from format like "0x...:content"
                 if isinstance(arg_value, str) and ":" in arg_value:
-                    # Split on first colon to get the string content
                     parts = arg_value.split(":", 1)
                     if len(parts) == 2 and parts[1]:
-                        script_content = parts[1]
-                        break
+                        content = parts[1]
+                        # Strip surrounding quotes: "..."
+                        if len(content) >= 2 and content[0] == '"' and content[-1] == '"':
+                            content = content[1:-1]
+                        if content and len(content) > len(script_content):
+                            script_content = content
 
-        # Only create event if we actually got script content
         if not script_content:
             return None
 
+        logger.info(f"extracted script content {script_content}")
         return PowerShellScriptEvent.from_call(
             call,
             script_content=script_content,
             from_module=from_module,
         )
+    

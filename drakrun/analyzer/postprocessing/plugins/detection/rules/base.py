@@ -18,10 +18,6 @@ class BaseRule(ABC):
     author: str = None
     id: str = None
 
-    # Reporting behavior
-    report_once: bool = True  # Report once per process, or on every match
-    per_process_instance: bool = False  # Create separate instance per process
-
     def finalize(self) -> Union[None, Finding, list[Finding]]:
         return None
 

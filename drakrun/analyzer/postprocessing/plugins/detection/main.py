@@ -61,6 +61,7 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
 
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
             logger.info(f"{results[0]}")
+            logger.info(f"{results[0].query.to_nnf()}")
 
             # Collect detailed statistics about unsupported rules
             unsupported_by_category = {}  # logsource -> count
@@ -122,20 +123,19 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                 # Wrap Sigma rule to conform to RuleProtocol
                 adapted_rule = SigmaRuleAdapter(
                     rule=converted_rule.rule,
-                    report_once=True,  # Sigma rules report once per process
-                    per_process_instance=False,
                 )
                 
                 engine.register_callback(
                     CallbackInfo(
                         event_type=converted_rule.event_type,
-                        condition=converted_rule.query,
+                        condition=converted_rule.query.to_nnf(),
                         callback=sigma_callback,
                         rule=adapted_rule,  # Pass adapted rule
                         pass_to_callback=True,
                     )
                 )
 
+            engine.log_stats()
             logger.info("Processing log file...")
             stream = parse_file(drakmon_log_path)
 

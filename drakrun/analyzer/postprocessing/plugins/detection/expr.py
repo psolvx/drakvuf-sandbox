@@ -17,6 +17,9 @@ import re
 from collections import defaultdict
 from typing import Any, Tuple, Dict, Set
 from sympy.logic.boolalg import Boolean, And, Or, Not, BooleanFunction, false, true 
+import logging
+
+logger = logging.getLogger(__name__)
 
 try:
     import hyperscan
@@ -51,6 +54,16 @@ class MultiPatternMatcher:
         """Register a callback for an existing pattern ID."""
         self._pattern_callbacks[pattern_id].append(callback_info)
 
+    def register_pattern_id(self, pattern: str, pattern_id: int, condition: 'FieldCondition') -> None:
+        """Register a pattern with a specific ID (used by engine's field-specific matchers)."""
+        if pattern not in self._patterns:
+            self._patterns[pattern] = pattern_id
+            self._conditions[pattern_id] = condition
+            # Update next_id if needed
+            if pattern_id >= self._next_id:
+                self._next_id = pattern_id + 1
+            self._db_built = False  # Mark database as needing rebuild
+
     def get_callbacks_for_pattern(self, pattern_id: int) -> list:
         """Get all callbacks registered for a pattern ID."""
         return self._pattern_callbacks.get(pattern_id, [])
@@ -76,7 +89,7 @@ class MultiPatternMatcher:
             self._db_built = True
         except Exception as e:
             # Fallback to standard regex if Hyperscan fails
-            print(f"Warning: Hyperscan initialization failed: {e}, falling back to standard regex")
+            logger.warning(f"Warning: Hyperscan initialization failed: {e}, falling back to standard regex")
             self._hs_db = None
             self._hs_scratch = None
             self._db_built = True  # Don't try again
@@ -102,16 +115,18 @@ class MultiPatternMatcher:
 
         def on_match(id, start, end, flags, context):
             matches.add(id)
+            return 0  # Must return 0 to continue scanning
 
         try:
             self._hs_db.scan(
                 text.encode('utf-8', errors='ignore'),
-                self._hs_scratch,
                 on_match,
-                None
+                flags=0,
+                context=None,
+                scratch=self._hs_scratch
             )
-        except Exception:
-            pass  # Handle encoding errors gracefully
+        except Exception as e:
+            logger.exception(e)
 
         return matches
 
@@ -375,6 +390,7 @@ class FieldCondition(Condition):
         # Fast path for regex patterns using global multi-pattern matcher
         if op in ("re", "ire") and self._pattern_id is not None and isinstance(actual, str):
             matches = _multi_pattern_matcher.match(actual)
+            logger.info(f"matching {actual}, {matches}")
             return self._pattern_id in matches
 
         # Fallback regex matching using pre-compiled regex

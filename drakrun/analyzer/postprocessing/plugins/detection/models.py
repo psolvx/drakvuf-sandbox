@@ -95,7 +95,6 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
                 if proc:
                     force_setattr(self, "target_seqid", proc.seqid)
         force_setattr(self, "target_process", proc)
-
         
 """
 Event sources:

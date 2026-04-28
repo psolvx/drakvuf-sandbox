@@ -32,11 +32,6 @@ class RuleProtocol(Protocol):
     author: Optional[str] = None  # Rule author
     id: Optional[str] = None  # Rule ID (e.g., Sigma UUID)
 
-    # Configuration for Python rules
-    report_once: bool = False  # If True, report only once per process
-    per_process_instance: bool = False  # If True, create separate instance per seqid
-
-
 @dataclass(frozen=True)
 class CallbackInfo:
     event_type: Type[Event]
@@ -44,9 +39,6 @@ class CallbackInfo:
     callback: callable
     rule: RuleProtocol  # Changed: now uses unified protocol
     pass_to_callback: bool = False  # pass this class to callback as 2nd argument
-    report_once: bool = True
-    per_process_instance: bool = False
-
 
     @property
     def rule_name(self) -> str:
@@ -97,6 +89,12 @@ class DetectionEngine:
         except Exception as e:
             logger.error(f"Error during engine finalization: {e}")
         return False
+    
+    def log_stats(self):
+        logger.info(f"rules: {self.rules}")
+        logger.info(f"type index: {self._type_index}")
+        logger.info(f"field index: {self._field_index}")
+        logger.info(f"hyperscan index: {self._hyperscan_index}")
 
     def register_rule(self, rule_instance: Any):
         """
@@ -157,7 +155,7 @@ class DetectionEngine:
             if hint:
                 field_name, field_value = hint
                 if self._register_under_field_index(
-                    callback_info.event_type, field_name, field_value, callback_info
+                    callback_info.event_type, field_name, field_value, callback_info, atom
                 ):
                     registered = True
 
@@ -166,7 +164,7 @@ class DetectionEngine:
             self._type_index[callback_info.event_type].append(callback_info)
 
     def _register_under_field_index(
-        self, item_type: Type, field_name: str, field_value: Any, callback_info: CallbackInfo
+        self, item_type: Type, field_name: str, field_value: Any, callback_info: CallbackInfo, atom: Condition = None
     ) -> bool:
         """
         Register callback under a specific field index.
@@ -183,6 +181,11 @@ class DetectionEngine:
 
             # Register in hyperscan index for this field
             hs_matcher = self._hyperscan_index[item_type][field_name]
+
+            # Register the pattern with the field-specific matcher
+            if atom and hasattr(atom, 'op') and atom.op in ('re', 'ire'):
+                hs_matcher.register_pattern_id(atom.value, pattern_id, atom)
+
             hs_matcher.add_callback_for_pattern(pattern_id, callback_info)
             return True
 
