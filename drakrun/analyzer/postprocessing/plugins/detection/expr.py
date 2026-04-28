@@ -15,11 +15,21 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from typing import Any, Tuple, Dict, Set
-from sympy.logic.boolalg import Boolean, And, Or, Not, BooleanFunction, false, true 
+from dataclasses import dataclass
+from typing import Any, Tuple, Dict, Set, Literal
+from sympy.logic.boolalg import Boolean, And, Or, Not, BooleanFunction, false, true
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class IndexHint:
+    """Type-safe index hint for condition registration."""
+    field_name: str
+    type: Literal['exact', 'regex']
+    value: Any = None
+    pattern_id: int = None
 
 try:
     import hyperscan
@@ -50,19 +60,50 @@ class MultiPatternMatcher:
             self._db_built = False  # Mark database as needing rebuild
         return self._patterns[pattern]
 
-    def add_callback_for_pattern(self, pattern_id: int, callback_info: Any) -> None:
-        """Register a callback for an existing pattern ID."""
+    def register_pattern_with_callback(self, pattern: str, callback_info: Any, condition: 'FieldCondition') -> int:
+        """
+        Register pattern and add callback in one atomic operation.
+
+        Returns pattern ID (existing if pattern was already registered, new if not).
+        """
+        # Register pattern if not exists
+        if pattern not in self._patterns:
+            pattern_id = self._next_id
+            self._patterns[pattern] = pattern_id
+            self._conditions[pattern_id] = condition
+            self._next_id += 1
+            self._db_built = False  # Mark database as needing rebuild
+        else:
+            # Pattern already exists, use existing ID
+            pattern_id = self._patterns[pattern]
+
+        # Add callback (no risk of adding to non-existent pattern)
         self._pattern_callbacks[pattern_id].append(callback_info)
+        return pattern_id
 
     def register_pattern_id(self, pattern: str, pattern_id: int, condition: 'FieldCondition') -> None:
         """Register a pattern with a specific ID (used by engine's field-specific matchers)."""
-        if pattern not in self._patterns:
-            self._patterns[pattern] = pattern_id
-            self._conditions[pattern_id] = condition
-            # Update next_id if needed
-            if pattern_id >= self._next_id:
-                self._next_id = pattern_id + 1
-            self._db_built = False  # Mark database as needing rebuild
+        # Check if pattern string is already registered
+        if pattern in self._patterns:
+            return  # Already registered, don't override
+
+        # Check if pattern_id is already taken by a different pattern
+        if pattern_id in self._conditions:
+            # Find which pattern has this ID
+            for existing_pattern, existing_id in self._patterns.items():
+                if existing_id == pattern_id:
+                    raise ValueError(
+                        f"Pattern ID {pattern_id} is already taken by pattern '{existing_pattern}'"
+                    )
+            # Shouldn't reach here, but just in case
+            raise ValueError(f"Pattern ID {pattern_id} is already taken")
+
+        self._patterns[pattern] = pattern_id
+        self._conditions[pattern_id] = condition
+        # Update next_id if needed
+        if pattern_id >= self._next_id:
+            self._next_id = pattern_id + 1
+        self._db_built = False  # Mark database as needing rebuild
 
     def get_callbacks_for_pattern(self, pattern_id: int) -> list:
         """Get all callbacks registered for a pattern ID."""
@@ -390,7 +431,6 @@ class FieldCondition(Condition):
         # Fast path for regex patterns using global multi-pattern matcher
         if op in ("re", "ire") and self._pattern_id is not None and isinstance(actual, str):
             matches = _multi_pattern_matcher.match(actual)
-            logger.info(f"matching {actual}, {matches}")
             return self._pattern_id in matches
 
         # Fallback regex matching using pre-compiled regex
@@ -445,16 +485,16 @@ class FieldCondition(Condition):
             case _:
                 raise ValueError(f"Unknown operator: {op}")
 
-    def get_index_hint(self) -> Tuple[str, Any] | None:
-        """Return (field_name, value) or (field_name, "regex:PATTERN_ID")."""
+    def get_index_hint(self) -> IndexHint | None:
+        """Return type-safe index hint for registration."""
         # Exact matches on single fields
         if self.op == "exact" and len(self.path) == 1:
-            return (self.path[0], self.value)
+            return IndexHint(self.path[0], "exact", value=self.value)
 
         # Regex patterns - mark for hyperscan indexing
         if self.op in ("re", "ire") and len(self.path) == 1:
             if self._pattern_id is not None:
-                return (self.path[0], f"regex:{self._pattern_id}")
+                return IndexHint(self.path[0], "regex", pattern_id=self._pattern_id)
 
         return None
 

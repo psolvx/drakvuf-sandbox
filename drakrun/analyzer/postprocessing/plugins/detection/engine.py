@@ -15,7 +15,7 @@ from typing import Protocol, Optional, List, Any, Type, Union
 
 from ..plugin_base import PostprocessContext
 from . import context
-from .expr import Condition, extract_indexable_atoms
+from .expr import Condition, extract_indexable_atoms, IndexHint
 from .models import Call, Event, Finding
 
 
@@ -153,9 +153,8 @@ class DetectionEngine:
         for atom in atoms:
             hint = atom.get_index_hint()
             if hint:
-                field_name, field_value = hint
                 if self._register_under_field_index(
-                    callback_info.event_type, field_name, field_value, callback_info, atom
+                    callback_info.event_type, hint, callback_info, atom
                 ):
                     registered = True
 
@@ -164,10 +163,10 @@ class DetectionEngine:
             self._type_index[callback_info.event_type].append(callback_info)
 
     def _register_under_field_index(
-        self, item_type: Type, field_name: str, field_value: Any, callback_info: CallbackInfo, atom: Condition = None
+        self, item_type: Type, hint: IndexHint, callback_info: CallbackInfo, atom: Condition = None
     ) -> bool:
         """
-        Register callback under a specific field index.
+        Register callback under a specific field index using type-safe IndexHint.
 
         Supports:
         - Dynamic field indexes: any field with exact match
@@ -175,24 +174,26 @@ class DetectionEngine:
 
         Returns True if successfully registered, False otherwise.
         """
-        # Check if field_value is a hyperscan pattern marker
-        if isinstance(field_value, str) and field_value.startswith("regex:"):
-            pattern_id = int(field_value.split(":")[1])
+        if hint.type == "exact":
+            # Dynamic field index for exact matches
+            self._field_index[item_type][hint.field_name][str(hint.value)].append(callback_info)
+            return True
 
+        elif hint.type == "regex":
             # Register in hyperscan index for this field
-            hs_matcher = self._hyperscan_index[item_type][field_name]
+            hs_matcher = self._hyperscan_index[item_type][hint.field_name]
 
             # Register the pattern with the field-specific matcher
             if atom and hasattr(atom, 'op') and atom.op in ('re', 'ire'):
-                hs_matcher.register_pattern_id(atom.value, pattern_id, atom)
-
-            hs_matcher.add_callback_for_pattern(pattern_id, callback_info)
+                try:
+                    # Use new combined method
+                    hs_matcher.register_pattern_with_callback(atom.value, callback_info, atom)
+                except ValueError as e:
+                    logger.error(f"Failed to register pattern: {e}")
+                    return False
             return True
 
-        # Dynamic field index for exact matches
-        # Register any field with exact match
-        self._field_index[item_type][field_name][str(field_value)].append(callback_info)
-        return True
+        return False
 
     def _add_to_index(self, item_type: Type, key: Any, callback_info: CallbackInfo):
         """Add handler to the appropriate index."""
