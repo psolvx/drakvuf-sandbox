@@ -248,7 +248,7 @@ class DetectionEngine:
             item_type = type(item)
 
             # Get candidates using index
-            candidates = self._get_candidates(item, item_type)
+            candidates, matched_patterns = self._get_candidates(item, item_type)
 
             # DEBUG: Log when we have many candidates for a single event
             if len(candidates) > 100:
@@ -258,8 +258,8 @@ class DetectionEngine:
                 handler = callback_info.callback
                 condition = callback_info.condition
 
-                # Apply expression filter
-                if condition is not None and not condition.evaluate(item):
+                # Apply expression filter, passing matched patterns to avoid rescanning
+                if condition is not None and not condition.evaluate(item, matched_patterns=matched_patterns):
                     continue
 
                 try:
@@ -277,11 +277,17 @@ class DetectionEngine:
                     method_name = callback_info.callback.__name__
                     logger.exception(f"Error in rule {rule_name}.{method_name}: {e}")
 
-    def _get_candidates(self, item: Event, item_type: Type) -> list[CallbackInfo]:
-        """Get candidate handlers for an item using indexes."""
+    def _get_candidates(self, item: Event, item_type: Type) -> tuple[list[CallbackInfo], dict[str, set[int]]]:
+        """
+        Get candidate handlers for an item using indexes.
+
+        Returns:
+            (candidates, matched_patterns) where matched_patterns maps field_name -> set of matched pattern IDs
+        """
         from .expr import _get_nested_value
         candidates = []
         seen_handlers = set()
+        matched_patterns = {}  # field_name -> set of matched pattern IDs
 
         def add_handler(handler):
             h_id = id(handler)
@@ -316,11 +322,14 @@ class DetectionEngine:
 
                 if isinstance(field_value, str):
                     matching_ids = hs_matcher.match(field_value)
+                    if matching_ids:
+                        # Track matched patterns for evaluation to use
+                        matched_patterns[field_name] = matching_ids
                     for pattern_id in matching_ids:
                         for callback_info in hs_matcher.get_callbacks_for_pattern(pattern_id):
                             add_handler(callback_info)
 
-        return candidates
+        return candidates, matched_patterns
 
     def _process_results(
         self, results: Union[Event, Finding, list[Union[Event, Finding]]]

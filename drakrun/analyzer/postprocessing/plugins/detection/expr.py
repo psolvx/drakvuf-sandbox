@@ -140,25 +140,12 @@ class MultiPatternMatcher:
         # Try without ALLOWEMPTY first (faster)
         try:
             self._hs_db = hyperscan.Database()
-            for pattern, id in self._patterns.items():
-                try:
-                    self._hs_db.compile(
-                        expressions=(pattern.encode('utf-8'),),
-                        ids=(id,),
-                        elements=1,
-                        flags=((hyperscan.HS_FLAG_CASELESS | hyperscan.HS_FLAG_DOTALL | hyperscan.HS_FLAG_SINGLEMATCH),),
-                    )
-                except Exception as e:
-                    # Only log exceptions for patterns that have callbacks (global matcher patterns don't)
-                    if self._pattern_callbacks.get(id):
-                        logger.exception(f"exception for pattern {pattern} id {id} callback {self._pattern_callbacks[id]} {e}")
-
-            #self._hs_db.compile(
-            #    expressions=patterns_bytes,
-            #    ids=ids,
-            #    elements=len(patterns),
-            #    flags=flags
-            #)
+            self._hs_db.compile(
+                expressions=patterns_bytes,
+                ids=ids,
+                elements=len(patterns),
+                flags=flags
+            )
             self._hs_scratch = hyperscan.Scratch(self._hs_db)
             self._db_built = True
         except Exception as e:
@@ -269,7 +256,7 @@ class Condition:
     def __invert__(self) -> NotCondition:
         return NotCondition(self)
 
-    def evaluate(self, obj: Any) -> bool:
+    def evaluate(self, obj: Any, matched_patterns: dict[str, set[int]] = None) -> bool:
         raise NotImplementedError
 
     def get_index_hint(self) -> IndexHint | None:
@@ -463,7 +450,7 @@ class FieldCondition(Condition):
             return False
         return self.path == other.path and self.op == other.op and self.value == other.value
 
-    def evaluate(self, obj: Any) -> bool:
+    def evaluate(self, obj: Any, matched_patterns: dict[str, set[int]] = None) -> bool:
         actual = _get_nested_value(obj, self.path)
 
         if actual is None:
@@ -477,8 +464,13 @@ class FieldCondition(Condition):
         op = self.op
         expected = self.value
 
-        # Fast path for regex patterns using global multi-pattern matcher
+        # Fast path for regex patterns: check if pattern already matched during candidate filtering
         if op in ("re", "ire") and self._pattern_id is not None and isinstance(actual, str):
+            # Check if we already know this pattern matched from hyperscan scanning
+            if matched_patterns and self.path[0] in matched_patterns:
+                return self._pattern_id in matched_patterns[self.path[0]]
+
+            # Otherwise use global multi-pattern matcher
             matches = _multi_pattern_matcher.match(actual)
             return self._pattern_id in matches
 
@@ -609,14 +601,14 @@ class AndCondition(Condition):
         obj.args = tuple(unique)
         return obj
 
-    def evaluate(self, obj: Any) -> bool:  
-        stack = [self]  
-        while stack:  
-            condition = stack.pop()  
-            if isinstance(condition, AndCondition):  
+    def evaluate(self, obj: Any, matched_patterns: dict[str, set[int]] = None) -> bool:
+        stack = [self]
+        while stack:
+            condition = stack.pop()
+            if isinstance(condition, AndCondition):
                 stack.extend(condition.args)
-            else:  
-                result = condition.evaluate(obj)  
+            else:
+                result = condition.evaluate(obj, matched_patterns)  
                 if not result:  
                     return False  
         return True  
@@ -669,14 +661,14 @@ class OrCondition(Condition):
         obj.args = tuple(unique)
         return obj
 
-    def evaluate(self, obj: Any) -> bool:  
-        stack = [self]  
-        while stack:  
-            condition = stack.pop()  
-            if isinstance(condition, OrCondition):  
-                stack.extend(condition.args)  
-            else:  
-                result = condition.evaluate(obj)  
+    def evaluate(self, obj: Any, matched_patterns: dict[str, set[int]] = None) -> bool:
+        stack = [self]
+        while stack:
+            condition = stack.pop()
+            if isinstance(condition, OrCondition):
+                stack.extend(condition.args)
+            else:
+                result = condition.evaluate(obj, matched_patterns)  
                 if result:  
                     return True  
         return False  
@@ -713,8 +705,8 @@ class NotCondition(Condition):
         obj.args = (arg,)
         return obj
 
-    def evaluate(self, obj: Any) -> bool:
-        return not self.args[0].evaluate(obj)
+    def evaluate(self, obj: Any, matched_patterns: dict[str, set[int]] = None) -> bool:
+        return not self.args[0].evaluate(obj, matched_patterns)
 
     def to_nnf(self, simplify=True):
         """Convert to NNF by applying De Morgan's law."""
