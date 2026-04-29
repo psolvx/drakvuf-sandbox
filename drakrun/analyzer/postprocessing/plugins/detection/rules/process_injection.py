@@ -99,7 +99,9 @@ class GenericProcessInjection(BaseRule):
                 f"[{', '.join(f'0x{a:x}' for a in valid_addresses)}]"
             )
 
-    @on(Call, f.method.isin(("NtResumeThread", "NtAlertResumeThread")))
+
+    @on(Call, f.method == "NtResumeThread") 
+    @on(Call, f.method == "NtAlertResumeThread")
     def emit_resume_executes(self, call: Call) -> List[MemoryEvent]:
         """If thread has pending context, emit memory execution events for each address."""
         if not call.target_tid or call.target_tid not in self.thread_contexts:

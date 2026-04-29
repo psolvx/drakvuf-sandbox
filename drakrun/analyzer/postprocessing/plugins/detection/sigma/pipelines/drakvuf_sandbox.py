@@ -75,7 +75,7 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
     "process_creation": CategoryMapping(
         event_type=ProcessCreationEvent,
         fields={
-            "Image": "source_process.procname",
+            "Image": "source_process.procname", # TODO: full path
             "CommandLine": "command_line",
             "ParentImage": "source_process.parent.procname",
             "ParentCommandLine": "source_process.parent.command_line",

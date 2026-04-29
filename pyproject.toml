@@ -9,8 +9,3 @@ exclude = "drakrun/(data|tools|web/frontend)"
 lint-version = "2"
 source = "./drakrun"
 use-mypy = false
-
-[dependency-groups]
-dev = [
-    "sympy>=1.14.0",
-]

@@ -47,7 +47,8 @@ class MemoryEvents(BaseRule):
                 caused_by=[call],
             )
 
-    @on(Call, f.method.isin(("NtMapViewOfSection", "NtMapViewOfSectionEx")))
+    @on(Call, f.method == "NtMapViewOfSection")
+    @on(Call, f.method == "NtMapViewOfSectionEx")
     def parse_map_view_of_section(self, call: Call) -> Optional[MemoryEvent]:
         # "BaseAddress": "0x896b27f318",
         # "ViewSize": "0x896b27f320",
@@ -71,7 +72,8 @@ class MemoryEvents(BaseRule):
             caused_by=[call],
         )
 
-    @on(Call, f.method.isin(("NtCreateThreadEx", "NtCreateThread")))
+    @on(Call, f.method == "NtCreateThread")
+    @on(Call, f.method == "NtCreateThreadEx")
     def parse_create_thread(self, call: Call) -> Optional[MemoryEvent]:
         # "Method": "NtCreateThreadEx",
         # "StartRoutine": "0x7fffa971d110",
@@ -98,12 +100,9 @@ class MemoryEvents(BaseRule):
             caused_by=[call],
         )
 
-    @on(
-        Call,
-        f.method.isin(
-            ("NtQueueApcThread", "NtQueueApcThreadEx", "NtQueueApcThreadEx2")
-        ),
-    )
+    @on(Call, f.method == "NtQueueApcThread")
+    @on(Call, f.method == "NtQueueApcThreadEx")
+    @on(Call, f.method == "NtQueueApcThreadEx2")
     def parse_queue_apc(self, call: Call) -> List[MemoryEvent]:
         if not (call.target_pid and call.target_pid != call.pid):
             return []

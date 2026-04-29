@@ -164,16 +164,9 @@ class TestComplexExpressionEvaluation:
         condition = (f.method == "A") | (f.method == "B") | (f.method == "C")
 
         assert isinstance(condition, OrCondition)
-        assert len(condition.args) == 2
-
-        or_cond = next((arg for arg in condition.args if isinstance(arg, OrCondition)), None)
-        assert or_cond is not None
-        assert len(or_cond.args) == 2
-        assert {arg.value for arg in or_cond.args} == {"A", "B"}
-
-        field_c = next((arg for arg in condition.args if isinstance(arg, FieldCondition)), None)
-        assert field_c is not None
-        assert field_c.value == "C"
+        assert len(condition.args) == 3
+        assert all(isinstance(arg, FieldCondition) for arg in condition.args)
+        assert {arg.value for arg in condition.args} == {"A", "B", "C"}
 
         for method in ["A", "B", "C"]:
             event = Call(evtid=1, timestamp="test", pid=1, process_name="test.exe", method=method, seqid=0, caused_by=[])

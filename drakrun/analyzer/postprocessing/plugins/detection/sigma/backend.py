@@ -40,8 +40,6 @@ from ..expr import (
     FieldProxy,
 )
 
-from sympy.logic.boolalg import to_nnf
-
 class DrakvufSandboxBackend(Backend):
     """
     Base class for Sigma conversion backends. A backend is made up from the following elements:

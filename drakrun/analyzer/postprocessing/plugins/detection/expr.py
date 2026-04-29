@@ -17,7 +17,6 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Tuple, Dict, Set, Literal
-from sympy.logic.boolalg import Boolean, And, Or, Not, BooleanFunction, false, true
 import logging
 
 logger = logging.getLogger(__name__)
@@ -52,6 +51,18 @@ class MultiPatternMatcher:
 
     def add_pattern(self, pattern: str, condition: 'FieldCondition') -> int:
         """Add a regex pattern and return its ID."""
+        if not pattern:
+            raise ValueError(f"Cannot add empty pattern for field {condition.path}")
+
+        # Check if pattern can match empty string (Hyperscan limitation)
+        try:
+            if re.fullmatch(pattern, "") or pattern == ".*":
+                logger.warning(f"Pattern {pattern!r} matches empty buffer - Hyperscan may fail. "
+                               f"Consider using HS_FLAG_ALLOWEMPTY or fixing the pattern. "
+                               f"Field: {condition.path}")
+        except re.error:
+            pass  # Invalid regex, will fail during compilation
+
         if pattern not in self._patterns:
             pattern_id = self._next_id
             self._patterns[pattern] = pattern_id
@@ -66,6 +77,9 @@ class MultiPatternMatcher:
 
         Returns pattern ID (existing if pattern was already registered, new if not).
         """
+        if not pattern:
+            raise ValueError(f"Cannot register empty pattern for field {condition.path}")
+
         # Register pattern if not exists
         if pattern not in self._patterns:
             pattern_id = self._next_id
@@ -83,6 +97,9 @@ class MultiPatternMatcher:
 
     def register_pattern_id(self, pattern: str, pattern_id: int, condition: 'FieldCondition') -> None:
         """Register a pattern with a specific ID (used by engine's field-specific matchers)."""
+        if not pattern:
+            raise ValueError(f"Cannot register empty pattern for field {condition.path}")
+
         # Check if pattern string is already registered
         if pattern in self._patterns:
             return  # Already registered, don't override
@@ -114,28 +131,62 @@ class MultiPatternMatcher:
         if self._db_built or not HYPERSCAN_AVAILABLE or not self._patterns:
             return
 
-        try:
-            patterns = list(self._patterns.keys())
-            # Encode patterns to bytes - Hyperscan requires byte strings
-            patterns_bytes = [p.encode('utf-8') for p in patterns]
-            flags = [hyperscan.HS_FLAG_CASELESS | hyperscan.HS_FLAG_DOTALL] * len(patterns)
-            ids = list(self._patterns.values())
+        patterns = list(self._patterns.keys())
+        patterns_bytes = [p.encode('utf-8') for p in patterns]
+        ids = list(self._patterns.values())
+        # Use SINGLEMATCH to stop after first match per pattern (reduces callback overhead)
+        flags = [hyperscan.HS_FLAG_CASELESS | hyperscan.HS_FLAG_DOTALL | hyperscan.HS_FLAG_SINGLEMATCH] * len(patterns)
 
+        # Try without ALLOWEMPTY first (faster)
+        try:
             self._hs_db = hyperscan.Database()
-            self._hs_db.compile(
-                expressions=patterns_bytes,
-                ids=ids,
-                elements=len(patterns),
-                flags=flags
-            )
+            for pattern, id in self._patterns.items():
+                try:
+                    self._hs_db.compile(
+                        expressions=(pattern.encode('utf-8'),),
+                        ids=(id,),
+                        elements=1,
+                        flags=((hyperscan.HS_FLAG_CASELESS | hyperscan.HS_FLAG_DOTALL | hyperscan.HS_FLAG_SINGLEMATCH),),
+                    )
+                except Exception as e:
+                    # Only log exceptions for patterns that have callbacks (global matcher patterns don't)
+                    if self._pattern_callbacks.get(id):
+                        logger.exception(f"exception for pattern {pattern} id {id} callback {self._pattern_callbacks[id]} {e}")
+
+            #self._hs_db.compile(
+            #    expressions=patterns_bytes,
+            #    ids=ids,
+            #    elements=len(patterns),
+            #    flags=flags
+            #)
             self._hs_scratch = hyperscan.Scratch(self._hs_db)
             self._db_built = True
         except Exception as e:
-            # Fallback to standard regex if Hyperscan fails
-            logger.warning(f"Warning: Hyperscan initialization failed: {e}, falling back to standard regex")
-            self._hs_db = None
-            self._hs_scratch = None
-            self._db_built = True  # Don't try again
+            error_msg = str(e)
+            if "empty buffer" in error_msg.lower() and "allowempty" in error_msg.lower():
+                # Retry with HS_FLAG_ALLOWEMPTY for all patterns
+                logger.warning("Pattern matches empty buffer, retrying with HS_FLAG_ALLOWEMPTY")
+                flags = [hyperscan.HS_FLAG_CASELESS | hyperscan.HS_FLAG_DOTALL | hyperscan.HS_FLAG_SINGLEMATCH | hyperscan.HS_FLAG_ALLOWEMPTY] * len(patterns)
+                try:
+                    self._hs_db = hyperscan.Database()
+                    self._hs_db.compile(
+                        expressions=patterns_bytes,
+                        ids=ids,
+                        elements=len(patterns),
+                        flags=flags
+                    )
+                    self._hs_scratch = hyperscan.Scratch(self._hs_db)
+                    self._db_built = True
+                except Exception as e2:
+                    logger.warning(f"Warning: Hyperscan initialization failed: {e2}, falling back to standard regex")
+                    self._hs_db = None
+                    self._hs_scratch = None
+                    self._db_built = True
+            else:
+                logger.warning(f"Warning: Hyperscan initialization failed: {e}, falling back to standard regex")
+                self._hs_db = None
+                self._hs_scratch = None
+                self._db_built = True
 
     def match(self, text: str) -> Set[int]:
         """Match all patterns against text and return set of matching pattern IDs."""
@@ -205,14 +256,10 @@ def _get_nested_value(obj: Any, path: Tuple[str, ...]) -> Any:
     return value
 
 
-class Condition(Boolean):
+class Condition:
     """Base class for filter conditions."""
 
-    # SymPy-required attributes
-    is_Atom = True
-    is_Symbol = False
-    is_Not = False
-
+    # -required attributes
     def __and__(self, other: Condition) -> AndCondition:
         return AndCondition(self, other)
 
@@ -234,7 +281,7 @@ class Condition(Boolean):
         return False
 
     def __hash__(self) -> int:
-        """Make conditions hashable for SymPy's internal operations."""
+        """Make conditions hashable for 's internal operations."""
         return hash((type(self).__name__, id(self)))
 
     def __eq__(self, other: object) -> bool:
@@ -267,14 +314,14 @@ def _selectivity_score(condition: Condition) -> int:
         # Exact matches
         if condition.op == "exact":
             if field_name in ("method", "action"):
-                return 100  # Most selective
-            return 70  # Still selective
+                return 30  # Most selective
+            return 50  # Still selective
 
         # Regex patterns
         if condition.op in ("re", "ire"):
             if field_name in ("method", "action"):
                 return 50  # Less selective than exact
-            return 30  # Least selective
+            return 100  # Least selective
 
     return 0
 
@@ -507,24 +554,60 @@ class FieldCondition(Condition):
             return True
 
         # Regex patterns on single fields (using hyperscan)
+        # Index most regex patterns - HS_FLAG_SINGLEMATCH limits callback overhead
         if self.op in ("re", "ire") and len(self.path) == 1:
+            pattern = self.value
+
+            # Only exclude truly non-selective patterns
+            if pattern == ".*":
+                return False  # Matches everything
+            #if len(pattern) < 4:
+            #    return False  # Too short, not selective
+
             return True
 
         return False
+
+    def to_nnf(self, simplify=True):
+        """Return self (FieldCondition is already in NNF)."""
+        return self
 
     def __repr__(self) -> str:
         path_str = ".".join(self.path)
         return f"({path_str} {self.op} {self.value!r})"
 
   
-class AndCondition(Condition, BooleanFunction):
-    """Logical AND of two conditions - inherits from both Condition and And."""
-    zero = false
-    identity = true
-    is_Atom = False  # Compound expression, not atomic
+class AndCondition(Condition):
+    """Logical AND of two or more conditions."""
 
     def __new__(cls, *conditions):
-        return BooleanFunction.__new__(cls, *conditions)
+        if not conditions:
+            raise ValueError("AndCondition requires at least one condition")
+        
+        # Flatten nested AndConditions and remove duplicates
+        flat = []
+        for c in conditions:
+            if isinstance(c, AndCondition):
+                flat.extend(c.args)
+            else:
+                flat.append(c)
+        
+        # Remove duplicates while preserving order
+        seen = set()
+        unique = []
+        for c in flat:
+            if c not in seen:
+                seen.add(c)
+                unique.append(c)
+        
+        # Handle single case
+        if len(unique) == 1:
+            return unique[0]
+        
+        # Create object with processed args
+        obj = object.__new__(cls)
+        obj.args = tuple(unique)
+        return obj
 
     def evaluate(self, obj: Any) -> bool:  
         stack = [self]  
@@ -545,20 +628,46 @@ class AndCondition(Condition, BooleanFunction):
             return atoms[0].get_index_hint()
         return None
 
+    def to_nnf(self, simplify=True):
+        """Return self (AndCondition is already in NNF)."""
+        return self
+
     def __repr__(self) -> str:
         if len(self.args) == 2:
             return f"({self.args[0]} & {self.args[1]})"
         return "({})".format(" & ".join(str(arg) for arg in self.args))
   
-class OrCondition(Condition, BooleanFunction):
-    """Logical OR of two conditions."""
-
-    zero = false
-    identity = true
-    is_Atom = False  # Compound expression, not atomic
+class OrCondition(Condition):
+    """Logical OR of two or more conditions."""
 
     def __new__(cls, *conditions):
-        return BooleanFunction.__new__(cls, *conditions)
+        if not conditions:
+            raise ValueError("OrCondition requires at least one condition")
+        
+        # Flatten nested OrConditions and remove duplicates
+        flat = []
+        for c in conditions:
+            if isinstance(c, OrCondition):
+                flat.extend(c.args)
+            else:
+                flat.append(c)
+        
+        # Remove duplicates while preserving order
+        seen = set()
+        unique = []
+        for c in flat:
+            if c not in seen:
+                seen.add(c)
+                unique.append(c)
+        
+        # Handle single case
+        if len(unique) == 1:
+            return unique[0]
+        
+        # Create object with processed args
+        obj = object.__new__(cls)
+        obj.args = tuple(unique)
+        return obj
 
     def evaluate(self, obj: Any) -> bool:  
         stack = [self]  
@@ -572,6 +681,10 @@ class OrCondition(Condition, BooleanFunction):
                     return True  
         return False  
     
+    def to_nnf(self, simplify=True):
+        """Return self (OrCondition is already in NNF)."""
+        return self
+
     def __repr__(self) -> str:
         if len(self.args) == 2:
             return f"({self.args[0]} | {self.args[1]})"
@@ -585,25 +698,26 @@ class OrCondition(Condition, BooleanFunction):
             return atoms[0].get_index_hint()
         return None
   
-class NotCondition(Condition, BooleanFunction):
+class NotCondition(Condition):
     """Logical NOT of a condition."""
-    zero = true
-    identity = false
-    is_Atom = False  # Compound expression, not atomic
 
     def __new__(cls, *condition):
-        return BooleanFunction.__new__(cls, *condition)
+        if len(condition) != 1:
+            raise ValueError("NotCondition requires exactly one condition")
+        
+        arg = condition[0]
+        if isinstance(arg, NotCondition):
+            return arg.args[0]  # ~~A -> A
+        
+        obj = object.__new__(cls)
+        obj.args = (arg,)
+        return obj
 
     def evaluate(self, obj: Any) -> bool:
         return not self.args[0].evaluate(obj)
 
     def to_nnf(self, simplify=True):
         """Convert to NNF by applying De Morgan's law."""
-        from sympy.logic.boolalg import is_literal
-
-        if is_literal(self):
-            return self
-
         expr = self.args[0]
 
         if isinstance(expr, AndCondition):
@@ -612,8 +726,8 @@ class NotCondition(Condition, BooleanFunction):
         if isinstance(expr, OrCondition):
             return AndCondition(*[NotCondition(arg) for arg in expr.args])
 
-        # For other cases, call parent implementation
-        return super().to_nnf(simplify)
+        # For literals (FieldCondition), return as-is
+        return self
 
     def __repr__(self) -> str:
         return f"~{self.args[0]}"

@@ -92,9 +92,9 @@ class DetectionEngine:
     
     def log_stats(self):
         logger.info(f"rules: {self.rules}")
-        logger.info(f"type index: {self._type_index}")
-        logger.info(f"field index: {self._field_index}")
-        logger.info(f"hyperscan index: {self._hyperscan_index}")
+        logger.info(f"type index len: {[{t: len(l)} for t,l in self._type_index.items()]}")
+        logger.info(f"field index len: {[[{(t, f): len(l)} for f,l in ti.items()] for t,ti in self._field_index.items()]}")
+        logger.info(f"hyperscan index: {[[{(t, f): len(i._patterns)} for f,i in ti.items()] for t,ti in self._hyperscan_index.items()]}")
 
     def register_rule(self, rule_instance: Any):
         """
@@ -231,7 +231,7 @@ class DetectionEngine:
     def _drain(self):
         """Depth-First processing of the queue with indexed filtering."""
         iteration_count = 0
-        max_iterations = 10000000  # Safety limit
+        max_iterations = 10_000_000  # Safety limit
 
         while self.queue:
             iteration_count += 1
@@ -257,10 +257,6 @@ class DetectionEngine:
             for callback_info in candidates:
                 handler = callback_info.callback
                 condition = callback_info.condition
-
-                # DEBUG: Log which callback we're about to check
-                #if self.processed_events >= 745655:
-                #    logger.info(f"Checking callback: {callback_info.rule_name}, {item}")
 
                 # Apply expression filter
                 if condition is not None and not condition.evaluate(item):

@@ -16,8 +16,8 @@ from sigma.collection import SigmaCollection
 from .sigma.backend import ConvertedRule, DrakvufSandboxBackend
 from .sigma.pipelines import get_pipelines
 from .sigma import sigma_callback, SigmaRuleAdapter
-from sympy.logic.boolalg import to_nnf
 import sys
+import cProfile
 
 sys.setrecursionlimit(3000)
 
@@ -54,7 +54,7 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                            Path("/opt/sigma/rules-threat-hunting/windows/"),
                             Path("/opt/sigma-rules/rules/")
                         ]
-            rules_paths = [Path("/opt/sigma/rules/windows/test/")]
+            #rules_paths = [Path("/opt/sigma/rules/windows/test/")]
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
@@ -139,8 +139,32 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             logger.info("Processing log file...")
             stream = parse_file(drakmon_log_path)
 
+            # Profile the main processing loop
+            profiler = cProfile.Profile()
+            profiler.enable()
+
             for evt in stream:
-                engine.process(evt)
+                try:
+                    engine.process(evt)
+                except KeyboardInterrupt:
+                    break
+
+            profiler.disable()
+
+            # Print profiling stats
+            import pstats
+            from io import StringIO
+            stats = pstats.Stats(profiler)
+            stats.sort_stats('cumulative')
+            stats_stream = StringIO()
+            stats.print_stats(30)  # Top 30 functions
+            logger.info(f"Profiling results:\n{stats_stream.getvalue()}")
+
+            # Also print stats sorted by total time
+            stats_stream = StringIO()
+            stats.sort_stats('tottime')
+            stats.print_stats(30)
+            logger.info(f"Profiling by total time:\n{stats_stream.getvalue()}")
 
     out_path = analysis_dir / "detections.json"
 

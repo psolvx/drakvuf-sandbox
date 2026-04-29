@@ -136,20 +136,14 @@ class TestHyperscanEdgeCases:
         assert 2 in matches, "Pattern 'test\\[0\\]' should match 'test[0]'"
 
     def test_empty_pattern_handling(self):
-        """Test handling of empty patterns."""
+        """Test that empty patterns are rejected."""
         matcher = MultiPatternMatcher()
 
         condition = Mock()
 
-        # Add empty pattern
-        matcher.add_pattern("", condition)
-
-        # Build database
-        matcher._build_hyperscan()
-
-        # Empty pattern should match everything
-        matches = matcher.match("anything")
-        assert len(matches) > 0, "Empty pattern should match"
+        # Adding empty pattern should raise ValueError
+        with pytest.raises(ValueError, match="Cannot add empty pattern"):
+            matcher.add_pattern("", condition)
 
     def test_very_long_patterns(self):
         """Test handling of very long patterns."""
