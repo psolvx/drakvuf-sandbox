@@ -136,9 +136,11 @@ class DetectionEngine:
             self._type_index[callback_info.event_type].append(callback_info)
             return
 
-        # Convert to NNF for proper atom extraction
-        # NNF ensures flat structure (no nested negations, AND/OR only)
-        nnf_condition = callback_info.condition.to_nnf()
+        # verify that condition is in NNF form (no nested NOTs)
+        try:
+            nnf_condition = callback_info.condition.to_nnf()
+        except Exception as e:
+            logger.exception(f"callback info {callback_info}, {e}")
 
         # Extract all indexable atoms from NNF condition
         atoms = extract_indexable_atoms(nnf_condition)

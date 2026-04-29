@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest drakrun/analyzer/postprocessing/plugins/detection/tests/sigma/test_complex_conditions.py::TestRealWorldSigmaConditions::test_multiple_selection_groups -xvs)"
+    ]
+  }
+}

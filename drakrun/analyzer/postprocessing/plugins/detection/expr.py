@@ -116,12 +116,14 @@ class MultiPatternMatcher:
 
         try:
             patterns = list(self._patterns.keys())
+            # Encode patterns to bytes - Hyperscan requires byte strings
+            patterns_bytes = [p.encode('utf-8') for p in patterns]
             flags = [hyperscan.HS_FLAG_CASELESS | hyperscan.HS_FLAG_DOTALL] * len(patterns)
             ids = list(self._patterns.values())
 
             self._hs_db = hyperscan.Database()
             self._hs_db.compile(
-                expressions=patterns,
+                expressions=patterns_bytes,
                 ids=ids,
                 elements=len(patterns),
                 flags=flags
@@ -223,8 +225,8 @@ class Condition(Boolean):
     def evaluate(self, obj: Any) -> bool:
         raise NotImplementedError
 
-    def get_index_hint(self) -> Tuple[str, Any] | None:
-        """Return (field_name, value) if this condition can use an index."""
+    def get_index_hint(self) -> IndexHint | None:
+        """Return IndexHint if this condition can use an index."""
         return None
 
     def is_indexable(self) -> bool:
@@ -536,7 +538,7 @@ class AndCondition(Condition, BooleanFunction):
                     return False  
         return True  
     
-    def get_index_hint(self) -> Tuple[str, Any] | None:
+    def get_index_hint(self) -> IndexHint | None:
         """Return best index hint from AND condition."""
         atoms = extract_indexable_atoms(self)
         if atoms:
@@ -575,7 +577,7 @@ class OrCondition(Condition, BooleanFunction):
             return f"({self.args[0]} | {self.args[1]})"
         return "({})".format(" | ".join(str(arg) for arg in self.args))
 
-    def get_index_hint(self) -> Tuple[str, Any] | None:
+    def get_index_hint(self) -> IndexHint | None:
         """Return index hint for OR condition (returns first available, or None)."""
         atoms = extract_indexable_atoms(self)
         if atoms:
@@ -592,9 +594,27 @@ class NotCondition(Condition, BooleanFunction):
     def __new__(cls, *condition):
         return BooleanFunction.__new__(cls, *condition)
 
-    def evaluate(self, obj: Any) -> bool:  
+    def evaluate(self, obj: Any) -> bool:
         return not self.args[0].evaluate(obj)
-    
+
+    def to_nnf(self, simplify=True):
+        """Convert to NNF by applying De Morgan's law."""
+        from sympy.logic.boolalg import is_literal
+
+        if is_literal(self):
+            return self
+
+        expr = self.args[0]
+
+        if isinstance(expr, AndCondition):
+            return OrCondition(*[NotCondition(arg) for arg in expr.args])
+
+        if isinstance(expr, OrCondition):
+            return AndCondition(*[NotCondition(arg) for arg in expr.args])
+
+        # For other cases, call parent implementation
+        return super().to_nnf(simplify)
+
     def __repr__(self) -> str:
         return f"~{self.args[0]}"
 

@@ -40,6 +40,7 @@ from ..expr import (
     FieldProxy,
 )
 
+from sympy.logic.boolalg import to_nnf
 
 class DrakvufSandboxBackend(Backend):
     """
@@ -535,7 +536,7 @@ class DrakvufSandboxBackend(Backend):
         this method.
         """
         if event_type := rule.custom_attributes.get("drakvuf_event_type"):
-            return ConvertedRule(rule, event_type, query)
+            return ConvertedRule(rule, event_type, query.to_nnf())
 
     def finalize_output_default(self, queries: list[Any]) -> Any:
         """
