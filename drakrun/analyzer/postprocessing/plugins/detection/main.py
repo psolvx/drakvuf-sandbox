@@ -139,7 +139,7 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             logger.info("Processing log file...")
             stream = parse_file(drakmon_log_path)
 
-            PROFILE = False
+            PROFILE = True
 
             if PROFILE:
                 # Profile the main processing loop

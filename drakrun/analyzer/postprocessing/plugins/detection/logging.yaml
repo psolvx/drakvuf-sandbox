@@ -20,7 +20,7 @@ loggers:
 
   # Components
   drakrun.analyzer.postprocessing.plugins.detection.engine:
-    level: INFO
+    level: DEBUG
 
   drakrun.analyzer.postprocessing.plugins.detection.models:
     level: DEBUG
@@ -35,7 +35,7 @@ loggers:
     level: DEBUG
 
   drakrun.analyzer.postprocessing.plugins.detection.expr:
-    level: INFO
+    level: DEBUG
 
 root:
   level: DEBUG

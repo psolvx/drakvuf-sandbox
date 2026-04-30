@@ -130,21 +130,26 @@ class DetectionEngine:
         This ensures that both indexed and non-indexed patterns have IDs
         so they can be registered with field-specific matchers.
         """
-        from .expr import FieldCondition, AndCondition, OrCondition
+        from .expr import FieldCondition, AndCondition, OrCondition, NotCondition
 
         if isinstance(condition, FieldCondition):
             # Assign pattern ID to regex FieldConditions
             if hasattr(condition, 'op') and condition.op in ('re', 'ire'):
                 if condition._pattern_id is None:
                     # Get the field-specific matcher for this event type and field
-                    field_name = condition.path[0] if len(condition.path) == 1 else None
+                    # Support nested fields: "args.Name" from path ("args", "Name")
+                    field_name = ".".join(condition.path) if condition.path else None
                     if field_name:
-                        hs_matcher = self._hyperscan_index[event_type][field_name]
-                        # Assign pattern ID (registers pattern without callback)
-                        condition._pattern_id = hs_matcher.add_pattern(condition.value, condition)
+                        try:
+                            hs_matcher = self._hyperscan_index[event_type][field_name]
+                            # Assign pattern ID (registers pattern without callback)
+                            condition._pattern_id = hs_matcher.add_pattern(condition.value, condition)
+                        except Exception as e:
+                            logger.warning(f"Failed to assign pattern ID for field {field_name}: {e}")
 
-        elif isinstance(condition, (AndCondition, OrCondition)):
+        elif isinstance(condition, (AndCondition, OrCondition, NotCondition)):
             # Recursively assign pattern IDs to all children
+            # Important: Also handle NotCondition so patterns in NOT expressions get IDs!
             for arg in condition.args:
                 self._assign_pattern_ids(arg, event_type)
 

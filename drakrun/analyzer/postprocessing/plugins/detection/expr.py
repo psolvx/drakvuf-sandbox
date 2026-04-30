@@ -17,7 +17,9 @@ import re
 from typing import Any, Tuple
 
 from .matcher import _get_nested_value, IndexHint
+import logging
 
+logger = logging.getLogger()
 
 class Condition:
     """Base class for filter conditions."""
@@ -234,8 +236,10 @@ class FieldCondition(Condition):
         # Regex patterns: check if already matched during candidate filtering
         if op in ("re", "ire") and self._pattern_id is not None and isinstance(actual, str):
             # Check if we already know this pattern matched from field-specific hyperscan scanning
-            if matched_patterns and self.path[0] in matched_patterns:
-                return self._pattern_id in matched_patterns[self.path[0]]
+            # Use full field name for nested fields: "args.Name" from path ("args", "Name")
+            field_name = ".".join(self.path) if len(self.path) > 1 else self.path[0]
+            if matched_patterns and field_name in matched_patterns:
+                return self._pattern_id in matched_patterns[field_name]
 
             # Pattern not in matched set: didn't match
             return False
@@ -274,10 +278,14 @@ class FieldCondition(Condition):
             case "re":
                 if not isinstance(actual, str):
                     return False
+                logger.exception(f"pattern id {self._pattern_id} str {isinstance(actual, str)} expected {expected} actual {actual}")
+                raise 
                 return bool(re.search(expected, actual))
             case "ire":
                 if not isinstance(actual, str):
                     return False
+                logger.exception(f"pattern id {self._pattern_id} str {isinstance(actual, str)} expected {expected} actual {actual}")
+                raise 
                 return bool(re.search(expected, actual, re.IGNORECASE))
             case _:
                 raise ValueError(f"Unknown operator: {op}")
@@ -288,10 +296,12 @@ class FieldCondition(Condition):
         if self.op == "exact" and len(self.path) == 1:
             return IndexHint(self.path[0], "exact", value=self.value)
 
-        # Regex patterns - mark for hyperscan indexing
-        if self.op in ("re", "ire") and len(self.path) == 1:
+        # Regex patterns - mark for hyperscan indexing (supports nested fields)
+        if self.op in ("re", "ire"):
             if self._pattern_id is not None:
-                return IndexHint(self.path[0], "regex", pattern_id=self._pattern_id)
+                # Support nested fields: "args.Name" from path ("args", "Name")
+                field_name = ".".join(self.path)
+                return IndexHint(field_name, "regex", pattern_id=self._pattern_id)
 
         return None
 
@@ -301,16 +311,14 @@ class FieldCondition(Condition):
         if self.op == "exact" and len(self.path) == 1:
             return True
 
-        # Regex patterns on single fields (using hyperscan)
+        # Regex patterns on any field (single or nested, using hyperscan)
         # Index most regex patterns - HS_FLAG_SINGLEMATCH limits callback overhead
-        if self.op in ("re", "ire") and len(self.path) == 1:
+        if self.op in ("re", "ire"):
             pattern = self.value
 
             # Only exclude truly non-selective patterns
             if pattern == ".*":
                 return False  # Matches everything
-            #if len(pattern) < 4:
-            #    return False  # Too short, not selective
 
             return True
 
