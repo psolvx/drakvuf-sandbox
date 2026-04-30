@@ -139,32 +139,32 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             logger.info("Processing log file...")
             stream = parse_file(drakmon_log_path)
 
-            # Profile the main processing loop
-            profiler = cProfile.Profile()
-            profiler.enable()
+            PROFILE = False
+
+            if PROFILE:
+                # Profile the main processing loop
+                profiler = cProfile.Profile()
+                profiler.enable()
 
             for evt in stream:
-                try:
-                    engine.process(evt)
-                except KeyboardInterrupt:
-                    break
+                engine.process(evt)
 
-            profiler.disable()
+            if PROFILE:
+                profiler.disable()
+                # Print profiling stats
+                import pstats
+                from io import StringIO
+                stats = pstats.Stats(profiler)
+                stats.sort_stats('cumulative')
+                stats_stream = StringIO()
+                stats.print_stats(30)  # Top 30 functions
+                logger.info(f"Profiling results:\n{stats_stream.getvalue()}")
 
-            # Print profiling stats
-            import pstats
-            from io import StringIO
-            stats = pstats.Stats(profiler)
-            stats.sort_stats('cumulative')
-            stats_stream = StringIO()
-            stats.print_stats(30)  # Top 30 functions
-            logger.info(f"Profiling results:\n{stats_stream.getvalue()}")
-
-            # Also print stats sorted by total time
-            stats_stream = StringIO()
-            stats.sort_stats('tottime')
-            stats.print_stats(30)
-            logger.info(f"Profiling by total time:\n{stats_stream.getvalue()}")
+                # Also print stats sorted by total time
+                stats_stream = StringIO()
+                stats.sort_stats('tottime')
+                stats.print_stats(30)
+                logger.info(f"Profiling by total time:\n{stats_stream.getvalue()}")
 
     out_path = analysis_dir / "detections.json"
 

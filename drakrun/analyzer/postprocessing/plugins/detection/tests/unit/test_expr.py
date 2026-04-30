@@ -181,7 +181,8 @@ class TestComplexExpressionEvaluation:
 
         assert isinstance(condition, FieldCondition)
         assert condition.op == "ire"
-        assert condition._pattern_id is not None
+        # Note: Pattern IDs are assigned by engine during registration
+        assert condition._pattern_id is None  # Not assigned yet
         assert condition.value == long_pattern
 
         event = PowerShellScriptEvent(
@@ -191,6 +192,8 @@ class TestComplexExpressionEvaluation:
             seqid=0, caused_by=[]
         )
 
+        # Note: This will use fallback regex since no pattern ID assigned
+        # In production, pattern IDs would be assigned during engine registration
         result = condition.evaluate(event)
         assert result
 

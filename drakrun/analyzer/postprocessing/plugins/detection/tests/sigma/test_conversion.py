@@ -5,7 +5,7 @@ import pytest
 from sigma.rule import SigmaRule
 from sigma.collection import SigmaCollection
 
-from ...expr import FieldCondition, AndCondition, OrCondition, IndexHint
+from ...expr import FieldCondition, AndCondition, OrCondition
 from ...sigma.backend import DrakvufSandboxBackend
 from ..utils import convert_yaml_rule
 
@@ -60,12 +60,12 @@ class TestConversion:
         assert isinstance(result.query, FieldCondition)
         assert result.query.op == "ire"
         assert result.query.value == ".*malware.*"
-        assert result.query._pattern_id is not None
+        # Note: _pattern_id is assigned by engine during register_callback(), not during conversion
+        assert result.query._pattern_id is None  # Pattern ID not set yet
 
         hint = result.query.get_index_hint()
-        assert isinstance(hint, IndexHint)
-        assert hint.type == "regex"
-        assert hint.pattern_id == result.query._pattern_id
+        # Note: Index hint requires pattern_id, which is assigned during registration
+        assert hint is None  # No pattern_id yet, so no hint
 
     def test_and_condition(self, backend):
         """Test AND condition structure."""
@@ -140,9 +140,9 @@ class TestConversion:
         conditions = list(result.query.args)
         assert all(isinstance(c, FieldCondition) and c.op == "ire" for c in conditions)
 
-        # Verify pattern IDs were assigned
+        # Note: Pattern IDs are assigned by engine during registration, not during conversion
         for cond in conditions:
-            assert cond._pattern_id is not None
+            assert cond._pattern_id is None  # Not set yet
 
     def test_condition_structure(self, backend):
         """Test condition structure conversion."""
@@ -196,11 +196,9 @@ class TestConversion:
         """
         result = convert_yaml_rule(backend, yaml_rule)
 
+        # Note: Pattern IDs are assigned by engine during registration
         hint = result.query.get_index_hint()
-        assert isinstance(hint, IndexHint)
-        assert hint.type == "regex"
-        assert hint.pattern_id is not None
-        assert hint.field_name == "command_line"
+        assert hint is None  # No pattern_id yet, so no index hint
 
     def test_all_of_selection(self, backend):
         """Test 'all of selection_*' converts to AND."""

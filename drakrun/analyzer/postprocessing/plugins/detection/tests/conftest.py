@@ -6,19 +6,10 @@ import pytest
 
 from ..engine import DetectionEngine
 from .. import context
-from .. import expr
 
 
 @pytest.fixture(autouse=True)
-def reset_global_state():
-    """Reset global state before each test."""
-    # Reset global multi-pattern matcher
-    expr._multi_pattern_matcher = expr.MultiPatternMatcher()
-    yield
-
-
-@pytest.fixture(autouse=True)
-def mock_process_tree(reset_global_state):
+def mock_process_tree():
     """Mock process tree for event processing."""
     process_tree = Mock()
     process_tree.get_process.return_value = Mock(seqid=1)

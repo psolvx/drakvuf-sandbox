@@ -162,14 +162,11 @@ class TestSigmaConditions:
 
         assert isinstance(result.query, OrCondition)
 
-        pattern_ids = set()
+        # Note: Pattern IDs are assigned by engine during registration, not during conversion
         all_conditions = extract_indexable_atoms(result.query)
         for arg in all_conditions:
             if isinstance(arg, FieldCondition) and arg.op == "ire":
-                assert arg._pattern_id is not None
-                pattern_ids.add(arg._pattern_id)
-
-        assert len(pattern_ids) == 3
+                assert arg._pattern_id is None  # Not assigned yet
 
     def test_index_hints_for_different_field_types(self, backend):
         yaml_rule = """
@@ -192,11 +189,16 @@ class TestSigmaConditions:
             hint = arg.get_index_hint()
             assert isinstance(hint, IndexHint) or hint is None
 
-            if isinstance(arg, FieldCondition) and arg.op == "ire":
+            if isinstance(arg, FieldCondition) and arg.op == "exact":
+                # Exact matches still work with hints
                 assert isinstance(hint, IndexHint)
-                assert hint.type == "regex"
+                assert hint.type == "exact"
             elif isinstance(arg, FieldCondition) and arg.op == "icontains":
+                # icontains is not indexable
                 assert hint is None
+            elif isinstance(arg, FieldCondition) and arg.op == "ire":
+                # Note: Regex hints require pattern_id which is assigned during registration
+                assert hint is None  # No pattern_id yet
 
     def test_condition_evaluation_with_correct_event(self, backend):
         yaml_rule = """

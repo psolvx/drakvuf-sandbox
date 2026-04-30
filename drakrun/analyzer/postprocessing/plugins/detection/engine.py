@@ -71,7 +71,7 @@ class DetectionEngine:
         )
 
         # Hyperscan index per field: {event_type: {field_name: MultiPatternMatcher}}
-        from .expr import MultiPatternMatcher
+        from .matcher import MultiPatternMatcher
         self._hyperscan_index: dict[Type, dict[str, MultiPatternMatcher]] = defaultdict(
             lambda: defaultdict(MultiPatternMatcher)
         )
@@ -123,6 +123,31 @@ class DetectionEngine:
             f"Rule {rule_name} registered with {subscription_count} subscription(s)"
         )
 
+    def _assign_pattern_ids(self, condition: Condition, event_type: Type) -> None:
+        """
+        Assign pattern IDs to all FieldConditions with regex patterns.
+
+        This ensures that both indexed and non-indexed patterns have IDs
+        so they can be registered with field-specific matchers.
+        """
+        from .expr import FieldCondition, AndCondition, OrCondition
+
+        if isinstance(condition, FieldCondition):
+            # Assign pattern ID to regex FieldConditions
+            if hasattr(condition, 'op') and condition.op in ('re', 'ire'):
+                if condition._pattern_id is None:
+                    # Get the field-specific matcher for this event type and field
+                    field_name = condition.path[0] if len(condition.path) == 1 else None
+                    if field_name:
+                        hs_matcher = self._hyperscan_index[event_type][field_name]
+                        # Assign pattern ID (registers pattern without callback)
+                        condition._pattern_id = hs_matcher.add_pattern(condition.value, condition)
+
+        elif isinstance(condition, (AndCondition, OrCondition)):
+            # Recursively assign pattern IDs to all children
+            for arg in condition.args:
+                self._assign_pattern_ids(arg, event_type)
+
     def register_callback(self, callback_info: CallbackInfo):
         """
         Registers a callback function for an Event with optional Condition.
@@ -141,6 +166,10 @@ class DetectionEngine:
             nnf_condition = callback_info.condition.to_nnf()
         except Exception as e:
             logger.exception(f"callback info {callback_info}, {e}")
+
+        # NEW: Assign pattern IDs to ALL regex FieldConditions first
+        # This ensures both indexed and non-indexed patterns have IDs
+        self._assign_pattern_ids(nnf_condition, callback_info.event_type)
 
         # Extract all indexable atoms from NNF condition
         atoms = extract_indexable_atoms(nnf_condition)
@@ -164,6 +193,24 @@ class DetectionEngine:
         if not registered:
             self._type_index[callback_info.event_type].append(callback_info)
 
+    def _extract_all_field_conditions(self, condition: Condition) -> list:
+        """
+        Extract all FieldCondition objects from a compound condition.
+
+        This is used to register non-indexed patterns with field-specific matchers.
+        """
+        from .expr import FieldCondition, AndCondition, OrCondition
+
+        if isinstance(condition, FieldCondition):
+            return [condition]
+        elif isinstance(condition, (AndCondition, OrCondition)):
+            result = []
+            for arg in condition.args:
+                result.extend(self._extract_all_field_conditions(arg))
+            return result
+        else:
+            return []
+
     def _register_under_field_index(
         self, item_type: Type, hint: IndexHint, callback_info: CallbackInfo, atom: Condition = None
     ) -> bool:
@@ -172,7 +219,7 @@ class DetectionEngine:
 
         Supports:
         - Dynamic field indexes: any field with exact match
-        - Hyperscan indexes: regex patterns per field
+        - Hyperscan indexes: regex patterns per field (includes indexed + non-indexed)
 
         Returns True if successfully registered, False otherwise.
         """
@@ -185,11 +232,33 @@ class DetectionEngine:
             # Register in hyperscan index for this field
             hs_matcher = self._hyperscan_index[item_type][hint.field_name]
 
-            # Register the pattern with the field-specific matcher
+            # Register the indexed pattern with callback
             if atom and hasattr(atom, 'op') and atom.op in ('re', 'ire'):
                 try:
-                    # Use new combined method
+                    # Register indexed pattern with callback
                     hs_matcher.register_pattern_with_callback(atom.value, callback_info, atom)
+
+                    # NEW: Also register non-indexed patterns from compound conditions
+                    # Extract all FieldConditions from the full condition
+                    all_conditions = self._extract_all_field_conditions(callback_info.condition)
+
+                    # Register other regex patterns on the same field (non-indexed)
+                    for cond in all_conditions:
+                        if (hasattr(cond, 'op') and cond.op in ('re', 'ire') and
+                            hasattr(cond, 'path') and len(cond.path) == 1 and
+                            cond.path[0] == hint.field_name and
+                            cond is not atom and  # Don't re-register the indexed one
+                            hasattr(cond, '_pattern_id')):  # Has a pattern ID
+
+                            # Register pattern ID only (no callback) for non-indexed patterns
+                            # Use the same pattern ID that was already assigned
+                            if cond._pattern_id is not None:
+                                try:
+                                    hs_matcher.register_pattern_id(cond.value, cond._pattern_id, cond)
+                                except ValueError as e:
+                                    # Pattern ID collision or other error - skip
+                                    logger.debug(f"Could not register non-indexed pattern: {e}")
+
                 except ValueError as e:
                     logger.error(f"Failed to register pattern: {e}")
                     return False

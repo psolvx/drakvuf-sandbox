@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import Mock
 
-from ...expr import MultiPatternMatcher, IndexHint
+from ...matcher import MultiPatternMatcher, IndexHint
 
 
 class TestHyperscanEdgeCases:
