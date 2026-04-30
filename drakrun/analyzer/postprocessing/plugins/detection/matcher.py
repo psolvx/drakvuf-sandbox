@@ -208,6 +208,8 @@ class MultiPatternMatcher:
 
     def _regex_match(self, text: str) -> Set[int]:
         """Fallback to standard regex matching."""
+        logger.exception(f"tried to use regex")
+        raise
         matches = set()
         for pattern, pattern_id in self._patterns.items():
             try:

@@ -280,13 +280,13 @@ class FieldCondition(Condition):
                     return False
                 logger.exception(f"pattern id {self._pattern_id} str {isinstance(actual, str)} expected {expected} actual {actual}")
                 raise 
-                return bool(re.search(expected, actual))
+                #return bool(re.search(expected, actual))
             case "ire":
                 if not isinstance(actual, str):
                     return False
                 logger.exception(f"pattern id {self._pattern_id} str {isinstance(actual, str)} expected {expected} actual {actual}")
                 raise 
-                return bool(re.search(expected, actual, re.IGNORECASE))
+                #return bool(re.search(expected, actual, re.IGNORECASE))
             case _:
                 raise ValueError(f"Unknown operator: {op}")
 
