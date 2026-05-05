@@ -278,15 +278,11 @@ class FieldCondition(Condition):
             case "re":
                 if not isinstance(actual, str):
                     return False
-                logger.exception(f"pattern id {self._pattern_id} str {isinstance(actual, str)} expected {expected} actual {actual}")
-                raise 
-                #return bool(re.search(expected, actual))
+                return bool(re.search(expected, actual))
             case "ire":
                 if not isinstance(actual, str):
                     return False
-                logger.exception(f"pattern id {self._pattern_id} str {isinstance(actual, str)} expected {expected} actual {actual}")
-                raise 
-                #return bool(re.search(expected, actual, re.IGNORECASE))
+                return bool(re.search(expected, actual, re.IGNORECASE))
             case _:
                 raise ValueError(f"Unknown operator: {op}")
 
@@ -501,7 +497,10 @@ class FieldProxy:
     def __getattr__(self, name: str) -> FieldProxy:
         if name.startswith("_"):
             raise AttributeError(name)
-        return FieldProxy(self._path + (name,))
+        # Split dotted field names into components for nested access
+        # e.g., "source_process.procname" -> ("source_process", "procname")
+        parts = tuple(name.split(".")) if "." in name else (name,)
+        return FieldProxy(self._path + parts)
 
     # Comparison operators
     def __eq__(self, other: Any) -> FieldCondition:  # type: ignore[override]
@@ -565,3 +564,13 @@ class FieldProxy:
 
 # Global field proxy instance
 f = FieldProxy()
+
+
+def format_condition(condition: Condition) -> str:
+    """Format a Condition object as a human-readable string."""
+    if condition is None:
+        return ""
+
+    # Use repr which already formats conditions nicely
+    # E.g., "(method == 'NtCreateThreadEx')" or "((field1 == 'val1') & (field2 == 'val2'))"
+    return repr(condition).replace("'", '"')  # Use double quotes for JSON-friendly output

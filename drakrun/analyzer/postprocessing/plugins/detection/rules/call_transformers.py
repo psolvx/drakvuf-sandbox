@@ -8,7 +8,8 @@ from ..models import (
     CreateRemoteThreadEvent,
     ProcessAccessEvent,
     PowerShellScriptEvent,
-    Finding
+    PipeCreateEvent,
+    DriverLoadEvent,
 )
 from ..registry import rule
 from .base import BaseRule, on
@@ -37,7 +38,7 @@ class CallTransformers(BaseRule):
             new_thread_id=call.args.get("ThreadId", 0),
         )
 
-    @on(Call, f.method == "NtOpenProcess")
+    @on(Call, f.method == "NtOpenProcess") # include NtAlpcOpenSenderProcess?
     def transform_process_access(self, call: Call) -> Optional[ProcessAccessEvent]:
         """Transform NtOpenProcess syscall into ProcessAccessEvent."""
 
@@ -97,4 +98,39 @@ class CallTransformers(BaseRule):
             script_content=script_content,
             from_module=from_module,
         )
-    
+
+    @on(Call, f.method == "NtCreateNamedPipeFile")
+    def transform_pipe_create(self, call: Call) -> Optional[PipeCreateEvent]:
+        """Transform NtCreateNamedPipeFile syscall into PipeCreateEvent.
+
+        Extracts FileHandle argument and translates to PipeName.
+        """
+        # Extract FileHandle from arguments
+        # The FileHandle argument contains the pipe path
+        file_handle = call.args.get("FileHandle", "")
+        if not file_handle:
+            return None
+
+        # Try to get pipe name from dereferenced args or extract from FileHandle
+        pipe_name = call.dereferenced.get("FileHandle", file_handle)
+
+        return PipeCreateEvent.from_call(
+            call,
+            pipe_name=pipe_name,
+        )
+
+    @on(Call, f.method == "NtLoadDriver")
+    def transform_driver_load(self, call: Call) -> Optional[DriverLoadEvent]:
+        """Transform NtLoadDriver syscall into DriverLoadEvent.
+
+        Extracts DriverServiceName argument containing the registry path.
+        """
+        # Extract DriverServiceName from arguments
+        driver_service_name = call.args.get("DriverServiceName", "")
+        if not driver_service_name:
+            return None
+
+        return DriverLoadEvent.from_call(
+            call,
+            driver_service_name=driver_service_name,
+        )

@@ -3,4 +3,4 @@ from .drakvuf_sandbox import build_drakvuf_pipeline
 
 
 def get_pipelines():
-    return reversed_sysmon_pipeline() + build_drakvuf_pipeline()
+    return build_drakvuf_pipeline()

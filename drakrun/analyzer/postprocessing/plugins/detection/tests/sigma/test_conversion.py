@@ -14,7 +14,7 @@ class TestConversion:
     """Test Sigma rule conversion."""
 
     def test_exact_match_conversion(self, backend):
-        """Test exact match converts to icontains."""
+        """Test exact match converts to ire with anchored regex."""
         yaml_rule = """
         title: Test Rule
         id: 8a8c8b8e-1c3e-4a3e-8e3e-8a8c8b8e1c3e
@@ -35,14 +35,14 @@ class TestConversion:
         result = results[0]
 
         assert isinstance(result.query, FieldCondition)
-        assert result.query.op == "icontains"
-        assert result.query.value == "test.exe"
+        assert result.query.op == "ire"  # Changed from icontains to ire
+        assert result.query.value == r"^test\.exe$"  # Now anchored regex (dot is escaped)
 
         hint = result.query.get_index_hint()
-        assert hint is None  # icontains not indexable
+        assert hint is None  # Pattern not registered yet
 
     def test_contains_to_regex(self, backend):
-        """Test contains converts to ire regex."""
+        """Test contains converts to ire regex with anchors."""
         yaml_rule = """
         title: Test Contains
         id: 7b9d9d9f-3e5b-4b5f-a0a1-7b9d9d9f3e5b
@@ -59,7 +59,7 @@ class TestConversion:
 
         assert isinstance(result.query, FieldCondition)
         assert result.query.op == "ire"
-        assert result.query.value == ".*malware.*"
+        assert result.query.value == "^.*malware.*$"  # Now anchored regex
         # Note: _pattern_id is assigned by engine during register_callback(), not during conversion
         assert result.query._pattern_id is None  # Pattern ID not set yet
 
@@ -86,14 +86,14 @@ class TestConversion:
         assert len(result.query.args) == 2
         assert all(isinstance(c, FieldCondition) for c in result.query.args)
 
-        # Verify structure: Image becomes icontains (not indexable), CommandLine|contains becomes ire (indexable)
+        # Verify structure: Both Image and CommandLine|contains become ire (with anchored regex)
         all_args = list(result.query.args)
         assert all(isinstance(c, FieldCondition) for c in all_args), "All args should be FieldConditions"
 
-        # Check that we have one icontains and one ire
+        # Check that we have ire operations for both (exact match and contains both use ire)
         ops = {c.op for c in all_args}
-        assert "icontains" in ops, "Should have icontains operation (from Image)"
-        assert "ire" in ops, "Should have ire operation (from CommandLine|contains)"
+        assert "ire" in ops, "Should have ire operation (both Image and CommandLine|contain use ire now)"
+        assert len(ops) == 1, "Should only have ire operation"
 
     def test_verify_or_condition_with_multiple_values(self, backend):
         """Test OR condition with multiple values."""
@@ -161,7 +161,7 @@ class TestConversion:
         result = convert_yaml_rule(backend, yaml_rule)
 
         assert isinstance(result.query, FieldCondition)
-        assert result.query.op == "icontains"
+        assert result.query.op == "ire"  # Changed from icontains to ire (exact match now uses regex)
 
     def test_nested_and_or(self, backend):
         """Test nested AND/OR condition structure."""

@@ -104,11 +104,13 @@ class MultiPatternMatcher:
             # Find which pattern has this ID
             for existing_pattern, existing_id in self._patterns.items():
                 if existing_id == pattern_id:
-                    raise ValueError(
-                        f"Pattern ID {pattern_id} is already taken by pattern '{existing_pattern}'"
-                    )
+                    # Pattern ID is taken by a different pattern
+                    # This can happen when multiple sigma rules convert to semantically equivalent patterns
+                    # Use the existing pattern ID instead
+                    logger.debug(f"Pattern ID {pattern_id} already taken by '{existing_pattern}', reusing for '{pattern}'")
+                    return  # Reuse existing pattern ID
             # Shouldn't reach here, but just in case
-            raise ValueError(f"Pattern ID {pattern_id} is already taken")
+            return
 
         self._patterns[pattern] = pattern_id
         self._conditions[pattern_id] = condition

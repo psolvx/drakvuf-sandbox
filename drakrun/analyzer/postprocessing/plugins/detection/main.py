@@ -54,7 +54,7 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                            Path("/opt/sigma/rules-threat-hunting/windows/"),
                             Path("/opt/sigma-rules/rules/")
                         ]
-            #rules_paths = [Path("/opt/sigma/rules/windows/test/")]
+            rules_paths = [Path("/opt/sigma/rules/windows/test/")]
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
@@ -120,20 +120,28 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
 
             for converted_rule in results:
-                # Wrap Sigma rule to conform to RuleProtocol
-                adapted_rule = SigmaRuleAdapter(
-                    rule=converted_rule.rule,
-                )
-                
-                engine.register_callback(
-                    CallbackInfo(
-                        event_type=converted_rule.event_type,
-                        condition=converted_rule.query.to_nnf(),
-                        callback=sigma_callback,
-                        rule=adapted_rule,  # Pass adapted rule
-                        pass_to_callback=True,
+                # Handle multiple event types (e.g., registry_event returns list)
+                if isinstance(converted_rule, list):
+                    converted_rules = converted_rule
+                else:
+                    converted_rules = [converted_rule]
+
+                for cr in converted_rules:
+                    # Wrap Sigma rule to conform to RuleProtocol
+                    adapted_rule = SigmaRuleAdapter(
+                        rule=cr.rule,
                     )
-                )
+
+                    engine.register_callback(
+                        CallbackInfo(
+                            event_type=cr.event_type,
+                            condition=cr.query.to_nnf(),
+                            callback=sigma_callback,
+                            rule=adapted_rule,  # Pass adapted rule
+                            pass_to_callback=True,
+                            converted_rule=cr,  # Pass converted rule
+                        )
+                    )
 
             engine.log_stats()
             logger.info("Processing log file...")
@@ -168,10 +176,14 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
 
     out_path = analysis_dir / "detections.json"
 
+    # Get all definitions and calculate total instances
+    definitions = list(context.finding_definitions.values())
+    total_instances = sum(len(defn.instances) for defn in definitions)
+
     encoder = msgspec.json.Encoder()
-    json_bytes = encoder.encode(context.findings)
+    json_bytes = encoder.encode(definitions)
 
     with open(out_path, "wb") as f:
         f.write(json_bytes)
 
-    logger.info(f"Detection complete. Findings: {len(context.findings)}")
+    logger.info(f"Detection complete. Rules: {len(definitions)}, Total instances: {total_instances}")

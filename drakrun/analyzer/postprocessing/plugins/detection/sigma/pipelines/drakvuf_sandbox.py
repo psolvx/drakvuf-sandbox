@@ -55,6 +55,8 @@ from ...models import (
     CreateRemoteThreadEvent,
     ProcessAccessEvent,
     PowerShellScriptEvent,
+    DriverLoadEvent,
+    PipeCreateEvent,
     Event,
 )
 import dataclasses
@@ -62,8 +64,9 @@ import dataclasses
 # Category mappings #
 
 
-class CategoryMapping(NamedTuple):
-    event_type: Type[Event]
+@dataclass
+class CategoryMapping:
+    event_type: Type[Event] | list[Type[Event]]  # Support both single type and list of types
     fields: dict[
         str, Optional[str]
     ]  # sigma field -> drakvuf event class attribute (None = drop rule)
@@ -182,7 +185,7 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
         },
     ),
     "registry_event": CategoryMapping(
-        event_type=RegistrySetEvent,
+        event_type=[RegistrySetEvent, RegistryDeleteEvent],  # Both event types
         fields={
             "Image": "source_process.procname",
             "TargetObject": "target_object",
@@ -258,55 +261,20 @@ CATEGORY_MAPPINGS: dict[str, CategoryMapping] = {
             "ProcessId": "pid",
         },
     ),
+    "driver_load": CategoryMapping(
+        event_type=DriverLoadEvent,
+        fields={
+            "DriverServiceName": "driver_service_name",
+        },
+    ), 
+    "pipe_created": CategoryMapping(
+        event_type=PipeCreateEvent,
+        fields={
+            "PipeName": "pipe_name"
+        },
+    ),
 }
 
-"""
-    "create_remote_thread": CategoryMapping(
-        event_type=MemoryEvent,
-        fields={
-            "SourceImage": "source_process.procname",
-            "TargetImage": "target_process.procname",
-            "SourceProcessId": "pid",
-            "TargetProcessId": "target_pid",
-            "StartAddress": "base_address",
-            "NewThreadId": None,
-            "SourceUser": None,
-            "TargetUser": None,
-            "StartFunction": None,
-            "StartModule": None,
-            "SourceProcessGuid": None,
-            "TargetProcessGuid": None,
-            "SourceCommandLine": None,
-            "SourceParentProcessId": None,
-            "SourceParentImage": None,
-            "SourceParentCommandLine": None,
-            "TargetCommandLine": None,
-            "TargetParentProcessId": None,
-            "TargetParentImage": None,
-            "TargetParentCommandLine": None,
-            "IsInitialThread": None,
-            "RemoteCreation": None,
-        },
-    ),
-    "process_access": CategoryMapping(
-        event_type=MemoryEvent,
-        fields={
-            "SourceImage": "source_process.procname",
-            "TargetImage": "target_process.procname",
-            "SourceProcessId": "pid",
-            "TargetProcessId": "target_pid",
-            "GrantedAccess": "protection",
-            "CallTrace": None,
-            "CallTraceExtended": None,
-            "SourceUser": None,
-            "TargetUser": None,
-            "SourceProcessGUID": None,
-            "TargetProcessGUID": None,
-            "SourceThreadId": None,
-            "SourceCommandLine": None,
-        },
-    ),
-"""
 
 
 # Validation magic #
@@ -406,14 +374,18 @@ def _resolve_path(cls: type, path: str, _origin_cls: type = None) -> type:
 
 def _validate_mappings(mappings: dict[str, CategoryMapping]) -> None:
     errors = []
-    for category, (event_type, fields) in mappings.items():
-        for sigma_field, drakvuf_path in fields.items():
-            if drakvuf_path is None:
-                continue
-            try:
-                _resolve_path(event_type, drakvuf_path)
-            except AttributeError as e:
-                errors.append(f"  [{category}] {sigma_field} -> {drakvuf_path!r}: {e}")
+    for category, mapping in mappings.items():
+        # Handle both single event type and list of event types
+        event_types = mapping.event_type if isinstance(mapping.event_type, list) else [mapping.event_type]
+
+        for event_type in event_types:
+            for sigma_field, drakvuf_path in mapping.fields.items():
+                if drakvuf_path is None:
+                    continue
+                try:
+                    _resolve_path(event_type, drakvuf_path)
+                except AttributeError as e:
+                    errors.append(f"  [{category}] {sigma_field} -> {drakvuf_path!r}: {e}")
     if errors:
         raise TypeError("Invalid field mappings:\n" + "\n".join(errors))
 
@@ -439,13 +411,13 @@ class MappedFieldCondition(DetectionItemProcessingCondition):
 def build_drakvuf_pipeline() -> ProcessingPipeline:
     items: list[ProcessingItem] = []
 
-    for category, (event_type, fields) in CATEGORY_MAPPINGS.items():
+    for category, mapping in CATEGORY_MAPPINGS.items():
         # add custom attribute indicating event type
         items.append(
             ProcessingItem(
                 identifier=f"attribute_{category}",
                 transformation=SetCustomAttributeTransformation(
-                    "drakvuf_event_type", event_type
+                    "drakvuf_event_type", mapping.event_type
                 ),
                 rule_conditions=[
                     LogsourceCondition(category=category, product="windows"),
@@ -457,7 +429,7 @@ def build_drakvuf_pipeline() -> ProcessingPipeline:
         # and add 'drakvuf.' prefix to mark transformed fields
         renames = {
             sigma: f"drakvuf.{path}"
-            for sigma, path in fields.items()
+            for sigma, path in mapping.fields.items()
             if path is not None
         }
         if renames:
@@ -475,7 +447,7 @@ def build_drakvuf_pipeline() -> ProcessingPipeline:
         # MappedFieldCondition will raise a SigmaTransformationError
         # if there are fields in the rule not mapped to drakvuf events (without the prefix)
         renames = {
-            f"drakvuf.{path}": path for path in fields.values() if path is not None
+            f"drakvuf.{path}": path for path in mapping.fields.values() if path is not None
         }
         items.append(
             ProcessingItem(

@@ -79,7 +79,7 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
         This way they are not serialized.
         """
         proc = None
-        if self.pid:
+        if self.pid and context.process_tree:
             proc = context.process_tree.get_process_for_evtid(self.pid, self.evtid)
             if not proc:
                 proc = context.process_tree.get_process(self.pid)
@@ -88,13 +88,17 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
         force_setattr(self, "source_process", proc)
 
         proc = None
-        if self.target_pid:
+        if self.target_pid and context.process_tree:
             proc = context.process_tree.get_process_for_evtid(self.target_pid, self.evtid)
             if not proc:
                 proc = context.process_tree.get_process(self.target_pid)
                 if proc:
                     force_setattr(self, "target_seqid", proc.seqid)
         force_setattr(self, "target_process", proc)
+
+        # Handle ImageLoadEvent - ProcessName might not be in the event but can be populated from process tree
+        if not self.process_name and self.source_process and self.source_process.procname:
+            force_setattr(self, "process_name", self.source_process.procname)
         
 """
 Event sources:
@@ -138,57 +142,45 @@ class Confidence(StrEnum):
     high = auto()
 
 
-class Finding(Event):
-    """Detection finding - an Event with detection metadata."""
+class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
+    """Single occurrence of a rule match."""
 
-    title: str = ""
-    description: str | None = None
+    evtid: int = field(name="EventUID", default=0)
+    timestamp: str = field(name="TimeStamp", default="")
+    process_name: str = field(name="ProcessName", default="")
+    pid: int = field(name="PID", default=0)
+    target_pid: Optional[int] = field(name="TargetPID", default=None)
+    target_tid: Optional[int] = field(name="TargetTID", default=None)
+    seqid: Optional[int] = field(name="SeqID", default=None)
+    target_seqid: Optional[int] = field(name="TargetSeqID", default=None)
     confidence: Confidence = Confidence.medium
+    description: str = field(default="")
     caused_by: List[Event] = field(default_factory=list)
-    tags: List[str] = field(default_factory=list)
-    author: str | None = None
-    rule_id: str | None = None
 
     @classmethod
     def from_events(
         cls,
-        title: str,
         *events: Event,
-        description: str | None = None,
         confidence: Confidence = Confidence.medium,
-        tags: list = [],
-        author: str | None = None,
-        rule_id: str | None = None,
         pid: Optional[int] = None,
         target_pid: Optional[int] = None,
         seqid: Optional[int] = None,
         target_seqid: Optional[int] = None,
         evtid: Optional[int] = None,
-    ) -> Finding:
+        description: str = "",
+    ) -> FindingInstance:
         """
-        Create a Finding from one or more Events, automatically extracting metadata.
+        Create a FindingInstance from one or more Events, automatically extracting metadata.
 
         Args:
-            title: Finding title
-            *events: One or more events that caused this finding
-            description: Optional description
+            *events: One or more events that caused this finding instance
             confidence: Confidence level, default medium
-            tags: Rule tags
-            author: Rule author
-            rule_id: Rule ID
             pid: Override source process ID (auto-extracted from first event if None)
             target_pid: Override target process ID (auto-extracted from first event if None)
             seqid: Override source process seqid (auto-extracted from first event if None)
             target_seqid: Override target process seqid (auto-extracted from first event if None)
             evtid: Override event ID (auto-extracted from first event if None)
-
-        Example:
-            Finding.from_events(
-                "Process Injection Detected",
-                call_event,
-                confidence=Confidence.high,
-                description="Injected code into remote process"
-            )
+            description: Optional description for this specific instance
         """
         caused_by = list(events)
 
@@ -207,19 +199,48 @@ class Finding(Event):
                 evtid = first.evtid
 
         return cls(
-            title=title,
-            description=description,
-            confidence=confidence,
-            tags=tags,
-            author=author,
-            rule_id=rule_id,
+            evtid=evtid,
+            timestamp=events[0].timestamp if events else "",
+            process_name=events[0].process_name if events else "",
             pid=pid,
             target_pid=target_pid,
+            target_tid=events[0].target_tid if events else None,
             seqid=seqid,
             target_seqid=target_seqid,
-            evtid=evtid,
+            confidence=confidence,
+            description=description,
             caused_by=caused_by,
         )
+
+
+class FindingDefinition(Struct, kw_only=True, omit_defaults=True, dict=True):
+    """Definition of a detection rule with metadata and instances."""
+
+    title: str = ""
+    description: str | None = None
+    tags: List[str] = field(default_factory=list)
+    author: str | None = None
+    rule_id: str | None = None
+
+    # Sigma-specific fields (null for Python rules)
+    # Full sigma rule information for verification
+    sigma_logsource: Dict[str, str | None] = field(default_factory=dict)  # {category, product, service, definition}
+    sigma_detection: Dict[str, Any] = field(default_factory=dict)  # Full detection structure
+    sigma_condition: str | None = None  # Original sigma rule condition expression
+    drakvuf_event_type: str | None = None  # Converted event type name
+    drakvuf_condition: str | None = None  # Converted condition as string
+
+    instances: List[FindingInstance] = field(default_factory=list)
+
+    def add_instance(self, instance: FindingInstance) -> None:
+        """Add a finding instance to this definition."""
+        if self.instances is None:
+            object.__setattr__(self, 'instances', [])
+        self.instances.append(instance)
+
+
+# Backwards compatibility alias
+Finding = FindingInstance
 
 # ===== Sigma Category-Specific Events =====
 # These events are designed specifically for sigma rules, one event per category
@@ -232,12 +253,14 @@ class ProcessCreationEvent(Event):
 
     # Fields populated by parser from procmon logs
     command_line: str = field(name="CommandLine", default="")
+    ppid: int = field(name="PPID", default=0)  # Parent PID for process creation events
 
 
 class FileCreateEvent(Event):
     """File creation event for sigma rules (file_create category)."""
 
     target_filename: str = field(name="FileName", default="")
+    create_disposition: str = field(name="CreateDisposition", default="")
 
 
 class FileDeleteEvent(Event):
@@ -299,6 +322,7 @@ class ImageLoadEvent(Event):
     """DLL/image load event for sigma rules (image_load category)."""
 
     image_loaded: str = field(name="DllName", default="")
+    base_address: int = field(name="DllBase", default="")
 
 
 class CreateRemoteThreadEvent(Event):
@@ -336,17 +360,100 @@ class PowerShellScriptEvent(Event):
     from_module: str = field(name="FromModule", default="")
 
 
+class PipeCreateEvent(Event):
+    """Named pipe creation event for sigma rules (pipe creation)."""
+
+    pipe_name: str = field(name="PipeName", default="")
+
+
+class DriverLoadEvent(Event):
+    """Driver load event for sigma rules (driver load)."""
+
+    driver_service_name: str = field(name="DriverServiceName", default="")
+
+
 def make_serializable(obj: Any) -> Any:
     logger.warning(f"type: {type(obj)}")
     if isinstance(obj, Process):
         res = obj.as_dict()
     elif isinstance(obj, Struct):
         # {f: getattr(self, f) for f in self.__struct_fields__}
-        res = {f: make_serializable(getattr(obj, f)) for f in obj.__struct_fields__}
+        res = {f: make_serializable(getattr(obj, f)) for f in self.__struct_fields__}
     elif isinstance(obj, list):
         res = [make_serializable(x) for x in obj]
     else:
         res = obj
     logger.warning(type(res))
     return res
+
+
+def create_finding(
+    title: str,
+    *events: Event,
+    description: str | None = None,
+    instance_description: str | None = None,
+    confidence: Confidence = Confidence.medium,
+    tags: list = [],
+    author: str | None = None,
+    rule_id: str | None = None,
+    sigma_logsource: dict = None,
+    sigma_detection: dict = None,
+    sigma_condition: str | None = None,
+    drakvuf_event_type: str | None = None,
+    drakvuf_condition: str | None = None,
+) -> FindingInstance:
+    """
+    Create a finding definition (if not exists) and instance from events.
+
+    This is the preferred way for Python rules to create findings.
+    Automatically handles definition registry and instance creation.
+
+    Args:
+        title: Finding title
+        *events: One or more events that caused this finding
+        description: Optional description for FindingDefinition (general technique info)
+        instance_description: Optional description for FindingInstance (specific occurrence)
+        confidence: Confidence level, default medium
+        tags: Rule tags
+        author: Rule author
+        rule_id: Rule ID
+        sigma_logsource: Sigma logsource info (for sigma rules)
+        sigma_detection: Full sigma detection structure (for sigma rules)
+        sigma_condition: Original sigma condition expression (for sigma rules)
+        drakvuf_event_type: Converted event type name (for sigma rules)
+        drakvuf_condition: Converted condition string (for sigma rules)
+
+    Returns:
+        FindingInstance that was created and added to the definition
+    """
+    from . import context
+
+    # Get or create definition
+    key = (rule_id, title)
+    if key not in context.finding_definitions:
+        definition = FindingDefinition(
+            title=title,
+            description=description,
+            tags=tags,
+            author=author,
+            rule_id=rule_id,
+            sigma_logsource=sigma_logsource or {},
+            sigma_detection=sigma_detection or {},
+            sigma_condition=sigma_condition,
+            drakvuf_event_type=drakvuf_event_type,
+            drakvuf_condition=drakvuf_condition,
+        )
+        context.finding_definitions[key] = definition
+
+    # Create instance
+    instance = FindingInstance.from_events(
+        *events,
+        confidence=confidence,
+        description=instance_description or "",
+    )
+
+    # Add instance to definition
+    context.finding_definitions[key].add_instance(instance)
+
+    return instance
  

@@ -53,7 +53,7 @@ class TestSigmaConditions:
         assert image_cond is not None
         assert all(isinstance(arg, FieldCondition) and arg.op == "ire" for arg in image_cond.args)
         image_patterns = {arg.value for arg in image_cond.args}
-        assert image_patterns == {r".*powershell\.exe", r".*pwsh\.exe"}
+        assert image_patterns == {r"^.*powershell\.exe$", r"^.*pwsh\.exe$"}  # Now anchored
 
         cmd_cond = next((c for c in or_conditions if len(c.args) == 3), None)
         assert cmd_cond is not None
@@ -236,8 +236,8 @@ class TestSigmaConditions:
         result = convert_yaml_rule(backend, yaml_rule)
 
         assert isinstance(result.query, FieldCondition)
-        assert result.query.op == "icontains"
-        assert result.query.value == "test.exe"
+        assert result.query.op == "ire"  # Changed from icontains to ire (exact match now uses regex)
+        assert result.query.value == r"^test\.exe$"  # Now anchored regex (dot is escaped)
 
     def test_nested_and_or_with_not(self, backend):
         yaml_rule = """
@@ -278,5 +278,6 @@ class TestSigmaConditions:
 
         assert isinstance(rule.query, OrCondition)
         assert len(rule.query.args) == 3
-        assert {"test1.exe", "test2.exe", "test3.exe"} == {cond.value for cond in rule.query.args}
+        # Exact match now uses anchored regex patterns
+        assert {"^test1\\.exe$", "^test2\\.exe$", "^test3\\.exe$"} == {cond.value for cond in rule.query.args}
 

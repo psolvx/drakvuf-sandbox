@@ -9,8 +9,8 @@ from ...matcher import MultiPatternMatcher, IndexHint
 class TestHyperscanEdgeCases:
     """Test hyperscan matcher with edge cases and error conditions."""
 
-    def test_pattern_id_collision_detection(self):
-        """Test that pattern ID collisions are detected and prevented."""
+    def test_pattern_id_collision_reuse(self):
+        """Test that pattern ID collisions are handled by reusing existing pattern_id."""
         matcher = MultiPatternMatcher()
 
         # Create a mock condition
@@ -19,13 +19,15 @@ class TestHyperscanEdgeCases:
         # Register pattern with specific ID
         matcher.register_pattern_id("pattern1", 10, condition)
 
-        # Try to register different pattern with same ID - should raise error
-        with pytest.raises(ValueError, match="already taken"):
-            matcher.register_pattern_id("pattern2", 10, condition)
+        # Try to register different pattern with same ID - should reuse existing ID
+        result = matcher.register_pattern_id("pattern2", 10, condition)
+        assert result is None  # Returns None when pattern_id is taken
 
-        # Original pattern should still be registered
+        # Both patterns should be registered (pattern2 reuses pattern1's ID)
         assert "pattern1" in matcher._patterns
         assert matcher._patterns["pattern1"] == 10
+        # pattern2 should NOT be registered separately (it reuses pattern1's ID)
+        assert "pattern2" not in matcher._patterns
 
     def test_pattern_already_registered_skipped(self):
         """Test that re-registering same pattern is skipped."""

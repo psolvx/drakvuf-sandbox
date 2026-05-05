@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 class MemoryEvents(BaseRule):
     """Parse memory operation syscalls into MemoryEvent objects."""
 
+    def __init__(self):
+        super().__init__()
+
     @on(Call, f.method == "NtWriteVirtualMemory")
     def parse_write_virtual_memory(self, call: Call) -> Optional[MemoryEvent]:
         # "BaseAddress": "0x896b27cdf8",
@@ -75,14 +78,10 @@ class MemoryEvents(BaseRule):
     @on(Call, f.method == "NtCreateThread")
     @on(Call, f.method == "NtCreateThreadEx")
     def parse_create_thread(self, call: Call) -> Optional[MemoryEvent]:
-        # "Method": "NtCreateThreadEx",
-        # "StartRoutine": "0x7fffa971d110",
-        # "Argument": "0x10c0b50" TODO: can arguments be used in injection techniques?
-
+        """Parse NtCreateThread/NtCreateThreadEx."""
         if not (call.target_pid and call.target_pid != call.pid):
             return None
 
-        # TODO: NtCreateThread uses a context struct instead
         start_address = call.args.get("StartRoutine", 0)
         if not start_address:
             return None

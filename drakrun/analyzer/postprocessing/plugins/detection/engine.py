@@ -16,7 +16,7 @@ from typing import Protocol, Optional, List, Any, Type, Union
 from ..plugin_base import PostprocessContext
 from . import context
 from .expr import Condition, extract_indexable_atoms, IndexHint
-from .models import Call, Event, Finding
+from .models import Call, Event, FindingInstance
 
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ class CallbackInfo:
     callback: callable
     rule: RuleProtocol  # Changed: now uses unified protocol
     pass_to_callback: bool = False  # pass this class to callback as 2nd argument
+    converted_rule: Optional[Any] = None  # ConvertedRule for sigma rules
 
     @property
     def rule_name(self) -> str:
@@ -59,6 +60,12 @@ class DetectionEngine:
 
     def __init__(self, postprocess_context: PostprocessContext):
         context.process_tree = postprocess_context.process_tree
+
+        # Normalize Windows paths in process tree for sigma rule exclusions
+        if postprocess_context.process_tree:
+            from .path_utils import normalize_process_tree_paths
+            normalize_process_tree_paths(postprocess_context.process_tree)
+
         self.queue = deque()
         self.rules = []
 
@@ -406,7 +413,7 @@ class DetectionEngine:
         return candidates, matched_patterns
 
     def _process_results(
-        self, results: Union[Event, Finding, list[Union[Event, Finding]]]
+        self, results: Union[Event, FindingInstance, list[Union[Event, FindingInstance]]]
     ):
         if not isinstance(results, list):
             results = [results]
@@ -415,17 +422,17 @@ class DetectionEngine:
         findings_count = 0
 
         for res in results:
-            if isinstance(res, Finding):
-                context.findings.append(res)
+            if isinstance(res, FindingInstance):  # Changed from Finding
+                # Instance is already registered to definition by callback
                 findings_count += 1
                 logger.info(
-                    f"Finding added: {res.title} (confidence: {res.confidence})"
+                    f"Finding instance added (confidence: {res.confidence})"
                 )
 
             elif isinstance(res, Event):
                 items_to_queue.append(res)
-                logger.debug(f"Queueing {type(res).__name__} for further processing")
+                #logger.debug(f"Queueing {type(res).__name__} for further processing")
 
         if items_to_queue:
             self.queue.extendleft(reversed(items_to_queue))
-            logger.debug(f"Added {len(items_to_queue)} item(s) to processing queue")
+            #logger.debug(f"Added {len(items_to_queue)} item(s) to processing queue")

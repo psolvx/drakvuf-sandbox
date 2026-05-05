@@ -22,6 +22,7 @@ from .models import (
     DnsQueryEvent,
     ImageLoadEvent,
 )
+from .path_utils import normalize_paths_recursive
 
 logger = logging.getLogger(__name__)
 
@@ -47,15 +48,22 @@ def _preprocess_dict(raw: dict) -> dict:
 
     Handles:
     - Hex strings -> int
+    - Windows paths -> normalized DOS format (smart detection)
     - Arguments: list -> dict for apimon
     - Syscalls Extra: extracts target_pid, target_tid, dereferenced values
     """
     # Convert hex strings to int for known hex fields
-    for key in ("EventUID", "ReturnValue"):
+    for key in ("EventUID", "ReturnValue", "DllBase"):
         if key in raw and isinstance(raw[key], str):
             raw[key] = int(raw[key], 16)
 
     plugin = raw.get("Plugin", "")
+
+    # Normalize Windows paths throughout the entire structure
+    # Uses smart pattern detection to find paths anywhere (nested, escaped, etc.)
+    # Skip normalization for regmon - registry paths should not be converted to C:\REGISTRY\...
+    if plugin != "regmon":
+        raw = normalize_paths_recursive(raw)
 
     # Handle apimon Arguments (list -> dict)
     args = raw.get("Arguments")
@@ -132,6 +140,10 @@ def parse_entry(line: bytes) -> Optional[Event]:
             case ("filetracer", _):
                 return _parse_filetracer(raw)
 
+            # regmon creates registry events
+            case ("regmon", _):
+                return _parse_regmon(raw)
+
             case _:
                 return None
 
@@ -158,38 +170,138 @@ def _parse_socketmon(raw: dict) -> Optional[Event]:
 def _parse_filetracer(raw: dict) -> Event:
     """Parse filetracer entry - returns category-specific file events."""
     method = raw.get("Method", "")
+    create_disposition = raw.get("CreateDisposition", "")
 
-    # Map methods to event types
+    # Determine event class based on method and disposition
     if method == "NtCreateFile":
-        event_class = FileCreateEvent
+        # Only treat as FileCreateEvent for actual creation operations
+        # FILE_OPEN and FILE_OVERWRITE are file access, not creation
+
+        # Handle combined dispositions (bitwise OR): "FILE_OPEN | FILE_OVERWRITE | FILE_OVERWRITE_IF"
+        dispositions = [d.strip() for d in create_disposition.split("|")]
+
+        # Check if any disposition indicates pure file access (not creation)
+        pure_access_dispositions = {"FILE_OPEN", "FILE_OVERWRITE"}
+        creation_dispositions = {"FILE_SUPERSEDE", "FILE_CREATE", "FILE_OPEN_IF", "FILE_OVERWRITE_IF"}
+
+        # Determine what type of operation this is
+        has_creation = any(d in creation_dispositions for d in dispositions)
+        has_pure_access = any(d in pure_access_dispositions for d in dispositions)
+
+        if has_pure_access and not has_creation:
+            # Only pure access flags (FILE_OPEN, FILE_OVERWRITE) - not creation
+            return None
+        elif has_creation:
+            # Has at least one creation flag - treat as FileCreateEvent
+            event_class = FileCreateEvent
+        else:
+            # Empty or unknown dispositions - treat conservatively as creation
+            event_class = FileCreateEvent
+    elif method == "NtOpenFile":
+        # NtOpenFile is always just opening, never creating
+        return None
     elif method == "NtDeleteFile":
         event_class = FileDeleteEvent
     elif method == "NtSetInformationFile":
         event_class = FileChangeEvent
     elif method in ("NtQueryAttributesFile", "NtQueryFullAttributesFile"):
         event_class = FileAccessEvent
-    elif method == "NtOpenFile":
-        event_class = FileAccessEvent  # Open is a type of access
     else:
+        return None
+
+    if event_class is None:
         return None
 
     return msgspec.convert(raw, event_class)
 
 
+def _parse_regmon(raw: dict) -> Optional[Event]:
+    """Parse regmon entry - returns registry events for set/delete operations."""
+    method = raw.get("Method", "")
+
+    # Filter out read operations to reduce noise
+    if method in ("NtOpenKey", "NtOpenKeyEx", "NtQueryKey", "NtQueryValueKey", "NtEnumerateKey"):
+        return None
+
+    # Map write operations to event types
+    if method in ("NtCreateKey", "NtSetValueKey"):
+        event_class = RegistrySetEvent
+    elif method in ("NtDeleteValueKey", "NtDeleteKey"):
+        event_class = RegistryDeleteEvent
+    else:
+        return None
+
+    # Build full registry path (Key + ValueName)
+    # IMPORTANT: Don't use the normalized Key from preprocess_dict - use original
+    # Registry paths should NOT be converted to C:\REGISTRY\MACHINE\...
+    # We need to get the original Key before path normalization
+    from .path_utils import normalize_registry_path, normalize_windows_path, looks_like_windows_path
+
+    key = raw.get("Key", "")
+    value_name = raw.get("ValueName")
+    value_data = raw.get("Value") or ""
+
+    # Normalize registry path to Windows shorthand format (HKLM, HKU, etc.)
+    key_normalized = normalize_registry_path(key)
+
+    if value_name:
+        key_path = f"{key_normalized}\\{value_name}"
+    else:
+        key_path = key_normalized
+
+    # Normalize registry value if it looks like a Windows path
+    # Registry values can contain file paths that need normalization
+    if value_data and looks_like_windows_path(value_data):
+        value_data = normalize_windows_path(value_data)
+
+    # Prepare event data
+    event_data = raw.copy()
+    event_data["KeyPath"] = key_path
+    event_data["ValueData"] = value_data
+
+    return msgspec.convert(event_data, event_class)
+
+
 def _parse_procmon(raw: dict) -> Optional[ProcessCreationEvent]:
-    """Parse procmon entry - returns ProcessCreationEvent."""
+    """Parse procmon entry - returns ProcessCreationEvent representing the NEW process being created."""
     method = raw.get("Method", "")
 
     # Only parse process creation methods
     if method not in ("NtCreateUserProcess", "NtCreateProcessEx"):
         return None
 
-    # Normalize command line - remove \??\ prefix from NT paths
-    command_line = raw.get("CommandLine", "")
-    if command_line.startswith("\\??\\"):
-        raw["CommandLine"] = command_line[4:]
+    # Remap fields to represent the NEW process being created (not the parent)
+    # procmon log structure:
+    # - PID/ProcessName: PARENT process
+    # - NewPid: CHILD process being created
+    # - CommandLine: CHILD's command line
+    # - ImagePathName: CHILD's image path (may be missing for NtCreateProcessEx)
+    image_path = raw.get("ImagePathName")
+    if not image_path:
+        # For NtCreateProcessEx, ImagePathName might be missing
+        # Try to extract from CommandLine
+        command_line = raw.get("CommandLine", "")
+        if command_line:
+            # Extract first argument as image path
+            parts = command_line.split(maxsplit=1)
+            image_path = parts[0] if parts else None
+        else:
+            # Last resort: use parent process name + " (child)"
+            image_path = f"{raw.get('ProcessName', 'unknown')} (child)"
 
-    return msgspec.convert(raw, ProcessCreationEvent)
+    if not image_path:
+        return None  # Can't create event without process name
+
+    event_data = {
+        "EventUID": raw.get("EventUID"),
+        "TimeStamp": raw.get("TimeStamp"),
+        "PID": raw.get("NewPid"),  # NEW process PID
+        "ProcessName": image_path,  # NEW process name
+        "CommandLine": raw.get("CommandLine", ""),  # NEW process command line
+        "PPID": raw.get("PID"),  # Store parent PID for process tree lookup
+    }
+
+    return msgspec.convert(event_data, ProcessCreationEvent)
 
 
 def parse_file(log_file: Union[str, Path]) -> Iterator[Event]:

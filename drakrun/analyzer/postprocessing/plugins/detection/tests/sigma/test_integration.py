@@ -20,6 +20,10 @@ from ..utils import convert_yaml_rule
 class TestSigmaIntegration:
     """Test end-to-end Sigma rule processing."""
 
+    def setup_method(self):
+        """Clear context before each test."""
+        context.finding_definitions.clear()
+
     def test_register_and_execute_sigma_rule(self, detection_engine, backend):
         yaml_rule = """
         title: Test Integration Rule
@@ -81,7 +85,7 @@ class TestSigmaIntegration:
 
         detection_engine.process(matching_event)
 
-        assert len(context.findings) >= 1
+        assert len(context.finding_definitions) >= 1
 
     def test_multiple_sigma_rules_same_event(self, detection_engine, backend):
         yaml_rule1 = """
@@ -141,7 +145,8 @@ class TestSigmaIntegration:
 
         detection_engine.process(matching_event)
 
-        assert len(context.findings) == 2
+        # Check that we have 2 definitions (one for each rule)
+        assert len(context.finding_definitions) == 2
 
     def test_sigma_rule_no_match_no_finding(self, detection_engine, backend):
         yaml_rule = """
@@ -176,7 +181,7 @@ class TestSigmaIntegration:
 
         detection_engine.process(non_matching_event)
 
-        assert len(context.findings) == 0
+        assert len(context.finding_definitions) == 0
 
     def test_sigma_rule_with_regex_patterns(self, detection_engine, backend):
         yaml_rule = """
@@ -215,7 +220,7 @@ class TestSigmaIntegration:
 
         detection_engine.process(matching_event)
 
-        assert len(context.findings) >= 1
+        assert len(context.finding_definitions) >= 1
 
     def test_and_condition_evaluation(self, detection_engine, backend):
         yaml_rule = """
@@ -252,7 +257,7 @@ class TestSigmaIntegration:
 
         detection_engine.process(matching_event)
 
-        assert len(context.findings) >= 1
+        assert len(context.finding_definitions) >= 1
 
     def test_or_condition_evaluation(self, detection_engine, backend):
         yaml_rule = """
@@ -289,7 +294,7 @@ class TestSigmaIntegration:
 
         detection_engine.process(matching_event)
 
-        assert len(context.findings) >= 1
+        assert len(context.finding_definitions) >= 1
 
     def test_rule_metadata_preserved(self, detection_engine, backend):
         yaml_rule = """
@@ -329,10 +334,11 @@ class TestSigmaIntegration:
 
         detection_engine.process(matching_event)
 
-        assert len(context.findings) >= 1
-        finding = context.findings[0]
+        assert len(context.finding_definitions) >= 1
+        # Get the first definition
+        definition = list(context.finding_definitions.values())[0]
 
-        assert finding.title == "Sigma rule match"
+        assert definition.title == "Test Metadata"
 
     def test_multiple_rules_registration_indexing(self, detection_engine, backend):
         rules = []

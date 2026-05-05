@@ -93,7 +93,7 @@ def reversed_sysmon_pipeline() -> ProcessingPipeline:
                 transformation=ChangeLogsourceTransformation(
                     category=category,
                     product="windows",
-                    service="sysmon",  # strip sysmon service
+                    service="sysmon",  
                 ),
                 rule_conditions=[
                     LogsourceCondition(product="windows", service="sysmon"),

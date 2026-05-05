@@ -1,21 +1,15 @@
-from typing import ClassVar, Optional
+from typing import ClassVar, Optional, Union, Any, Callable
+from dataclasses import dataclass
+import logging
 
 from sigma.conversion.base import Backend
-
 from collections import defaultdict
 import re
 
-from sigma.correlations import (
-    SigmaCorrelationRule,
-)
-
+from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import (
     SigmaError,
     SigmaFeatureNotSupportedByBackendError,
-)
-from typing import (
-    Union,
-    Any,
 )
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaRule
@@ -32,7 +26,9 @@ from sigma.types import (
     SigmaCIDRExpression,
     SpecialChars,
 )
-from sigma.conversion.state import ConversionState, dataclass
+from sigma.conversion.state import ConversionState
+
+logger = logging.getLogger(__name__)
 
 from ..expr import (
     f,
@@ -41,6 +37,35 @@ from ..expr import (
 )
 
 class DrakvufSandboxBackend(Backend):
+    # Track current rule being processed for logging
+    current_rule: ClassVar[Optional[SigmaRule]] = None
+
+    def convert_rule(
+        self,
+        rule: Union[SigmaRule, SigmaCorrelationRule],
+        output_format: Optional[str] = None,
+        callback: Optional[
+            Callable[
+                [
+                    Union[SigmaRule, SigmaCorrelationRule],
+                    Optional[str],
+                    int,
+                    Any,
+                    Any,
+                ],
+                Any,
+            ]
+        ] = None,
+    ) -> list[Any]:
+        """Override convert_rule to track current rule for logging."""
+        if isinstance(rule, SigmaRule):
+            self.__class__.current_rule = rule
+
+        try:
+            return super().convert_rule(rule, output_format, callback)
+        finally:
+            # Clear current rule after conversion
+            self.__class__.current_rule = None
     """
     Base class for Sigma conversion backends. A backend is made up from the following elements:
 
@@ -195,6 +220,12 @@ class DrakvufSandboxBackend(Backend):
     ) -> Condition:
         field_proxy: FieldProxy = getattr(f, cond.field)
         value: SigmaString = cond.value
+        plain_value = value.to_plain()
+
+        # Log rule information for problematic patterns
+        rule_info = ""
+        if self.current_rule:
+            rule_info = f" [Rule: {self.current_rule.title} (ID: {self.current_rule.id})]"
 
         if self.has_wildcards(value):
             pattern = ""
@@ -205,9 +236,48 @@ class DrakvufSandboxBackend(Backend):
                     pattern += ".*"
                 elif part == SpecialChars.WILDCARD_SINGLE:
                     pattern += "."
+            # Anchor the pattern to match the full string
+            # This ensures *.exe only matches strings ending with .exe
+            pattern = f"^{pattern}$"
+
+            # Warn about patterns that match everything or empty strings
+            if pattern in ("^.*$", "^$", "^.{0,}$"):
+                logger.warning(f"Created overly broad pattern '{pattern}' for field '{cond.field}'{rule_info}")
+
             return field_proxy.ire(pattern)
 
-        return field_proxy.icontains(value.to_plain())
+        # Check for literal wildcards * and ? in the plain string value
+        # Sigma sometimes sends wildcards as literal characters instead of SpecialChars
+        if '*' in plain_value or '?' in plain_value:
+            # Convert literal wildcards to regex pattern
+            pattern = ""
+            for char in plain_value:
+                if char == '*':
+                    pattern += ".*"
+                elif char == '?':
+                    pattern += "."
+                else:
+                    pattern += re.escape(char)
+            # Anchor the pattern
+            pattern = f"^{pattern}$"
+
+            # Warn about patterns that match everything
+            if pattern == "^.*$":
+                logger.warning(f"Created wildcard-only pattern '{pattern}' for field '{cond.field}'{rule_info}")
+
+            return field_proxy.ire(pattern)
+
+        # Warn about empty strings
+        if not plain_value:
+            logger.warning(f"Created empty string pattern for field '{cond.field}'{rule_info}")
+            # Return simple equality check for empty strings
+            return field_proxy == ""
+
+        # No wildcards and no modifiers: use case-insensitive exact match
+        # Use anchored regex for case-insensitive exact match
+        # This forces sigma rule authors to be explicit with contains/startswith/endswith modifiers
+        pattern = f"^{re.escape(plain_value)}$"
+        return field_proxy.ire(pattern)
 
     def convert_condition_field_eq_val_str_case_sensitive(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -224,6 +294,24 @@ class DrakvufSandboxBackend(Backend):
                     pattern += ".*"
                 elif part == SpecialChars.WILDCARD_SINGLE:
                     pattern += "."
+            # Anchor the pattern to match the full string
+            pattern = f"^{pattern}$"
+            return field_proxy.re(pattern)
+
+        # Check for literal wildcards * and ? in the plain string value
+        plain_value = value.to_plain()
+        if '*' in plain_value or '?' in plain_value:
+            # Convert literal wildcards to regex pattern
+            pattern = ""
+            for char in plain_value:
+                if char == '*':
+                    pattern += ".*"
+                elif char == '?':
+                    pattern += "."
+                else:
+                    pattern += re.escape(char)
+            # Anchor the pattern
+            pattern = f"^{pattern}$"
             return field_proxy.re(pattern)
 
         return field_proxy == value.to_plain()
@@ -534,7 +622,17 @@ class DrakvufSandboxBackend(Backend):
         this method.
         """
         if event_type := rule.custom_attributes.get("drakvuf_event_type"):
-            return ConvertedRule(rule, event_type, query.to_nnf())
+            # Extract original sigma condition
+            original_cond = str(rule.detection) if hasattr(rule, 'detection') else None
+
+            # Handle multiple event types (for registry_event category)
+            if isinstance(event_type, list):
+                return [
+                    ConvertedRule(rule, et, query.to_nnf(), original_cond)
+                    for et in event_type
+                ]
+            else:
+                return ConvertedRule(rule, event_type, query.to_nnf(), original_cond)
 
     def finalize_output_default(self, queries: list[Any]) -> Any:
         """
@@ -550,3 +648,4 @@ class ConvertedRule:
     rule: SigmaRule
     event_type: type
     query: Condition
+    original_condition: str | None = None  # Store original sigma condition
