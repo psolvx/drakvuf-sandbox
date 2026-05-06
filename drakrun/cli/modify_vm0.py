@@ -7,9 +7,10 @@ import click
 
 from drakrun.lib.config import load_config
 from drakrun.lib.install_info import InstallInfo
-from drakrun.lib.paths import INSTALL_INFO_PATH
+from drakrun.lib.paths import INSTALL_INFO_PATH, VMI_INFO_PATH
 from drakrun.lib.vm import VirtualMachine
 from drakrun.lib.vmi_profile import create_vmi_info, create_vmi_json_profile
+from drakrun.lib.libvmi.vmi_info import VmiInfo
 
 from .banner import banner
 from .check_root import check_root
@@ -79,6 +80,19 @@ def commit_modify_vm0():
         vm.destroy()
     log.info("Profile successfully created")
 
+
+@modify_vm0.command(name="retry-commit", help="Retry commiting changes made during vm-0 modification if injector fails during create_vmi_json_profile")
+def retry_commit_modify_vm0():
+    config = load_config()
+    install_info = InstallInfo.load(INSTALL_INFO_PATH)
+    vmi_info = VmiInfo.load(VMI_INFO_PATH)
+    vm = VirtualMachine(1, install_info, config.network)
+    vm.restore()
+    try:
+        create_vmi_json_profile(vm, vmi_info)
+    finally:
+        vm.destroy()
+    log.info("Profile successfully created")
 
 @modify_vm0.command(
     name="rollback", help="Rollback changes made during vm-0 modification"

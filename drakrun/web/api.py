@@ -351,6 +351,17 @@ def report(path: AnalysisRequestPath):
     )
 
 
+@api.get("/detections/<task_uid>")
+def detections(path: AnalysisRequestPath):
+    task_uid = path.task_uid
+    return send_analysis_file(
+        task_uid,
+        "detections.json",
+        mimetype="application/json",
+        s3_config=config.s3,
+    )
+
+
 @api.get("/logs/<task_uid>")
 def list_logs(path: AnalysisRequestPath):
     task_uid = path.task_uid

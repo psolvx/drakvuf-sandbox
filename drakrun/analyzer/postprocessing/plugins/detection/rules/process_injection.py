@@ -192,7 +192,8 @@ class GenericProcessInjection(BaseRule):
                 return create_finding(
                     "Generic process injection",
                     *caused_by,
-                    description=f"Window Subclassing: {write_event.source_process.procname} -> {write_event.target_process.procname}",
+                    description="Process injection using window subclassing",
+                    instance_description=f"Window Subclassing: NtUserSetWindowLong/Ptr called on tracked tray window with new_proc=0x{new_proc:x}, which points to memory written by {write_event.source_process.procname} -> {write_event.target_process.procname}",
                     confidence=Confidence.high,
                 )
 
@@ -227,7 +228,8 @@ class GenericProcessInjection(BaseRule):
                 return create_finding(
                     "Generic process injection",
                     *caused_by,
-                    description=f"PROPagate: {write_event.source_process.procname} -> {write_event.target_process.procname}",
+                    description="Process injection using PROPagate (window property callback)",
+                    instance_description=f"PROPagate: NtUserSetProp called with Data=0x{data:x}, which points to memory written by {write_event.source_process.procname} -> {write_event.target_process.procname}",
                     confidence=Confidence.high,
                 )
 
@@ -262,7 +264,8 @@ class GenericProcessInjection(BaseRule):
         return create_finding(
             "Generic process injection",
             *caused_by,
-            description=f"Process Injection: {write_event.source_process.procname} -> {exec_event.target_process.procname}",
+            description="Process injection using memory write and execution",
+            instance_description=f"Memory written at 0x{write_event.base_address:x}-0x{write_event.base_address + write_event.region_size:x} ({write_event.region_size} bytes) via {write_event.action.name}, then executed at 0x{exec_event.base_address:x} by {write_event.source_process.procname} -> {exec_event.target_process.procname}",
             confidence=Confidence.high,
         )
 
