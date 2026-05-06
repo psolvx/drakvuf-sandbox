@@ -64,6 +64,35 @@ def prepare_output_dir(output_dir: pathlib.Path, options: AnalysisOptions) -> No
             subdir.mkdir()
 
 
+def expand_command_variables(
+    command: str | list[str],
+    variables: Dict[str, str]
+) -> str | list[str]:
+    """Expand variables in command string or list.
+
+    Supported variables:
+        %SAMPLE_PATH% - Path to the sample/executable in the VM
+        %WORKING_DIR% - Working directory for the process
+        %TARGET_DIR% - Target directory where sample was copied
+        %EXPLORER_PID% - PID of explorer.exe process (from runtime.json)
+
+    Args:
+        command: Command as string or list of strings
+        variables: Dictionary of variable names to values (e.g., {"SAMPLE_PATH": "C:\\sample.exe"})
+
+    Returns:
+        Command with variables expanded (same format as input)
+    """
+    if isinstance(command, str):
+        expanded = command
+        for var_name, var_value in variables.items():
+            expanded = expanded.replace(f"%{var_name}%", var_value)
+        return expanded
+    elif isinstance(command, list):
+        return [expand_command_variables(arg, variables) for arg in command]
+    return command
+
+
 def args_dict_to_list(args: Dict[str, Any]) -> List[str]:
     args_list = []
     for argname, argvalue in args.items():
@@ -256,10 +285,13 @@ def analyze_file(
             if options.guest_working_directory is None:
                 options.guest_working_directory = target_dir
 
+            # Store paths for variable expansion in start command
+            archive_executable_path = str(target_dir / options.guest_archive_entry_path)
+            options._guest_executable_path = archive_executable_path
+            options._guest_working_directory = str(options.guest_working_directory)
+            options._guest_target_directory = str(options.guest_target_directory)
+
             if options.start_command is None:
-                archive_executable_path = str(
-                    target_dir / options.guest_archive_entry_path
-                )
                 log.info(
                     f"Archive mode: setting start_command from archive_entry_path: {archive_executable_path}"
                 )
@@ -303,6 +335,8 @@ def analyze_file(
             guest_executable_path = drop_sample_to_vm(
                 injector, options.host_sample_path, str(guest_executable_path)
             )
+            # Store paths for variable expansion in start command
+            options._guest_executable_path = guest_executable_path
 
             resolved_guest_executable_dir = pathlib.PureWindowsPath(
                 guest_executable_path
@@ -310,6 +344,10 @@ def analyze_file(
 
             if options.guest_working_directory is None:
                 options.guest_working_directory = resolved_guest_executable_dir
+
+            # Store additional paths for variable expansion
+            options._guest_working_directory = str(options.guest_working_directory)
+            options._guest_target_directory = str(options.guest_target_directory)
 
             if options.start_command is None:
                 start_method, options.start_command = get_startup_method_and_argv(
@@ -326,6 +364,33 @@ def analyze_file(
 
         try:
             if options.start_command is not None:
+                # Build variable dictionary for expansion
+                variables = {}
+                if hasattr(options, '_guest_executable_path'):
+                    variables["SAMPLE_PATH"] = str(options._guest_executable_path)
+                if hasattr(options, '_guest_working_directory'):
+                    variables["WORKING_DIR"] = str(options._guest_working_directory)
+                if hasattr(options, '_guest_target_directory'):
+                    variables["TARGET_DIR"] = str(options._guest_target_directory)
+
+                # Read inject_pid from runtime.json for %EXPLORER_PID% variable
+                try:
+                    with open(VMI_INFO_PATH, 'r') as f:
+                        runtime_data = json.load(f)
+                        if 'inject_pid' in runtime_data:
+                            variables["EXPLORER_PID"] = str(runtime_data['inject_pid'])
+                            log.debug(f"Loaded inject_pid from runtime.json: {runtime_data['inject_pid']}")
+                except (FileNotFoundError, json.JSONDecodeError, KeyError) as e:
+                    log.debug(f"Could not load inject_pid from runtime.json: {e}")
+
+                # Expand variables if any are defined
+                if variables:
+                    original_command = options.start_command
+                    options.start_command = expand_command_variables(options.start_command, variables)
+                    if original_command != options.start_command:
+                        available_vars = ", ".join([f"%{k}%" for k in variables.keys()])
+                        log.info(f"Expanded variables in start command ({available_vars}): {original_command} -> {options.start_command}")
+
                 start_method: StartMethod
                 # If user provided the start command but not the start method
                 # fallback to the preferred_start_method
