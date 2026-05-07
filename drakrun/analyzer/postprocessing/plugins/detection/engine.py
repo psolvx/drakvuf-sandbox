@@ -61,6 +61,10 @@ class DetectionEngine:
     def __init__(self, postprocess_context: PostprocessContext):
         context.process_tree = postprocess_context.process_tree
 
+        # Initialize process finding context
+        from .process_analysis import ProcessFindingContext
+        context.process_finding_context = ProcessFindingContext()
+
         # Normalize Windows paths in process tree for sigma rule exclusions
         if postprocess_context.process_tree:
             from .path_utils import normalize_process_tree_paths
@@ -205,24 +209,6 @@ class DetectionEngine:
         if not registered:
             self._type_index[callback_info.event_type].append(callback_info)
 
-    def _extract_all_field_conditions(self, condition: Condition) -> list:
-        """
-        Extract all FieldCondition objects from a compound condition.
-
-        This is used to register non-indexed patterns with field-specific matchers.
-        """
-        from .expr import FieldCondition, AndCondition, OrCondition
-
-        if isinstance(condition, FieldCondition):
-            return [condition]
-        elif isinstance(condition, (AndCondition, OrCondition)):
-            result = []
-            for arg in condition.args:
-                result.extend(self._extract_all_field_conditions(arg))
-            return result
-        else:
-            return []
-
     def _register_under_field_index(
         self, item_type: Type, hint: IndexHint, callback_info: CallbackInfo, atom: Condition = None
     ) -> bool:
@@ -248,28 +234,9 @@ class DetectionEngine:
             if atom and hasattr(atom, 'op') and atom.op in ('re', 'ire'):
                 try:
                     # Register indexed pattern with callback
+                    # Note: Non-indexed patterns on the same field were already added
+                    # to the matcher by _assign_pattern_ids, so we don't need to register them again
                     hs_matcher.register_pattern_with_callback(atom.value, callback_info, atom)
-
-                    # NEW: Also register non-indexed patterns from compound conditions
-                    # Extract all FieldConditions from the full condition
-                    all_conditions = self._extract_all_field_conditions(callback_info.condition)
-
-                    # Register other regex patterns on the same field (non-indexed)
-                    for cond in all_conditions:
-                        if (hasattr(cond, 'op') and cond.op in ('re', 'ire') and
-                            hasattr(cond, 'path') and len(cond.path) == 1 and
-                            cond.path[0] == hint.field_name and
-                            cond is not atom and  # Don't re-register the indexed one
-                            hasattr(cond, '_pattern_id')):  # Has a pattern ID
-
-                            # Register pattern ID only (no callback) for non-indexed patterns
-                            # Use the same pattern ID that was already assigned
-                            if cond._pattern_id is not None:
-                                try:
-                                    hs_matcher.register_pattern_id(cond.value, cond._pattern_id, cond)
-                                except ValueError as e:
-                                    # Pattern ID collision or other error - skip
-                                    logger.debug(f"Could not register non-indexed pattern: {e}")
 
                 except ValueError as e:
                     logger.error(f"Failed to register pattern: {e}")

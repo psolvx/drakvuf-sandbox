@@ -84,6 +84,9 @@ class HookInjection(BaseRule):
                 dll_path_lower.startswith("c:\\windows\\syswow64\\")
             )
 
+            if is_system_dll:
+                return
+
             confidence = Confidence.low if is_system_dll else Confidence.high
 
             # Create finding with both events

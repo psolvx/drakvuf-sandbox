@@ -18,6 +18,38 @@ class MemoryEvents(BaseRule):
     def __init__(self):
         super().__init__()
 
+    @on(Call, f.method == "NtAllocateVirtualMemory")
+    @on(Call, f.method == "NtAllocateVirtualMemoryEx")
+    def parse_allocate_virtual_memory(self, call: Call) -> Optional[MemoryEvent]:
+        """Parse NtAllocateVirtualMemory/NtAllocateVirtualMemoryEx."""
+        if not call.target_pid or call.target_pid == call.pid:
+            return None
+
+        base_address = call.dereferenced.get("BaseAddress", 0)
+        if not base_address:
+            # If BaseAddress is NULL, check the return value (allocated address)
+            base_address = call.return_value if call.return_value else 0
+
+        if not base_address:
+            return None
+
+        region_size = call.dereferenced.get("RegionSize", 0) or call.args.get("RegionSize", 0)
+        protection = call.args.get("Protect", 0)
+
+        if region_size > 0:
+            return MemoryEvent(
+                action=MemoryAction.ALLOCATE,
+                pid=call.pid,
+                evtid=call.evtid,
+                timestamp=call.timestamp,
+                process_name=call.process_name,
+                target_pid=call.target_pid,
+                base_address=base_address,
+                region_size=region_size,
+                protection=protection if protection else 0,
+                caused_by=[call],
+            )
+
     @on(Call, f.method == "NtWriteVirtualMemory")
     def parse_write_virtual_memory(self, call: Call) -> Optional[MemoryEvent]:
         # "BaseAddress": "0x896b27cdf8",
@@ -63,6 +95,9 @@ class MemoryEvents(BaseRule):
         if not base_address:
             return None
 
+        # Extract protection from arguments (AllocationProtection)
+        protection = call.args.get("Win32Protect", 0)
+
         return MemoryEvent(
             action=MemoryAction.MAP,
             evtid=call.evtid,
@@ -72,6 +107,7 @@ class MemoryEvents(BaseRule):
             target_pid=call.target_pid,
             base_address=base_address,
             region_size=call.dereferenced.get("ViewSize", 0x1000),
+            protection=protection if protection else 0,
             caused_by=[call],
         )
 
@@ -132,3 +168,30 @@ class MemoryEvents(BaseRule):
                     )
                 )
         return events if events else None
+
+    @on(Call, f.method == "NtProtectVirtualMemory")
+    def parse_protect_virtual_memory(self, call: Call) -> Optional[MemoryEvent]:
+        """Parse NtProtectVirtualMemory for memory protection changes."""
+        if not call.target_pid or call.target_pid == call.pid:
+            return None
+
+        base_address = call.dereferenced.get("BaseAddress", 0)
+        if not base_address:
+            return None
+
+        region_size = call.dereferenced.get("RegionSize", 0)
+        new_protect = call.args.get("NewProtectWin32", 0)
+        logger.info(f"Tracked protect {hex(base_address)} {call.source_process.procname} -> {call.target_process.procname} {hex(new_protect)}")
+        if region_size > 0:
+            return MemoryEvent(
+                action=MemoryAction.PROTECT,
+                pid=call.pid,
+                evtid=call.evtid,
+                timestamp=call.timestamp,
+                process_name=call.process_name,
+                target_pid=call.target_pid,
+                base_address=base_address,
+                region_size=region_size,
+                protection=new_protect if new_protect else 0,
+                caused_by=[call],
+            )

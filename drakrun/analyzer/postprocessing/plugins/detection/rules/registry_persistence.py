@@ -127,7 +127,7 @@ class RegistryPersistence(BaseRule):
                 continue
 
             reg_val = change['value']
-            if not reg_val or reg_val not in dll_path:
+            if not reg_val or (reg_val not in dll_path and dll_path not in reg_val):
                 continue
 
             # For Service ServiceDll, only correlate if loaded by svchost.exe

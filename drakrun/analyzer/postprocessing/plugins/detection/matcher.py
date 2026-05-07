@@ -97,23 +97,30 @@ class MultiPatternMatcher:
 
         # Check if pattern string is already registered
         if pattern in self._patterns:
-            return  # Already registered, don't override
+            # Already registered - this is fine, just update the condition's pattern ID
+            existing_id = self._patterns[pattern]
+            if existing_id != pattern_id:
+                logger.warning(f"Pattern '{pattern[:50]}...' already registered with ID {existing_id}, but trying to register with ID {pattern_id}. Using existing ID {existing_id}")
+            condition._pattern_id = existing_id
+            return
 
         # Check if pattern_id is already taken by a different pattern
         if pattern_id in self._conditions:
             # Find which pattern has this ID
             for existing_pattern, existing_id in self._patterns.items():
                 if existing_id == pattern_id:
-                    # Pattern ID is taken by a different pattern
-                    # This can happen when multiple sigma rules convert to semantically equivalent patterns
-                    # Use the existing pattern ID instead
-                    logger.debug(f"Pattern ID {pattern_id} already taken by '{existing_pattern}', reusing for '{pattern}'")
-                    return  # Reuse existing pattern ID
-            # Shouldn't reach here, but just in case
+                    # Pattern ID collision - this is a BUG!
+                    logger.error(f"Pattern ID collision: ID {pattern_id} is already taken by '{existing_pattern[:50]}...', but trying to assign to different pattern '{pattern[:50]}...'. Pattern will NOT be registered and will fall back to re.search()!")
+                    # Don't register the pattern - it will fall back to re.search during evaluation
+                    condition._pattern_id = None  # Clear the invalid pattern ID
+                    return
+            # Shouldn't reach here
             return
 
+        # Register with the requested pattern ID
         self._patterns[pattern] = pattern_id
         self._conditions[pattern_id] = condition
+        condition._pattern_id = pattern_id
         # Update next_id if needed
         if pattern_id >= self._next_id:
             self._next_id = pattern_id + 1

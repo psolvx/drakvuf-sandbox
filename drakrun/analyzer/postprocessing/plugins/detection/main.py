@@ -4,7 +4,7 @@ import re
 
 import msgspec
 
-from drakrun.analyzer.postprocessing.plugins.detection.models import make_serializable
+from drakrun.analyzer.postprocessing.plugins.detection.models import make_serializable, Event, Call
 
 from ..plugin_base import PostprocessContext
 from . import context
@@ -23,6 +23,33 @@ sys.setrecursionlimit(3000)
 
 logger = logging.getLogger(__name__)
 setup_logging()
+
+
+def flatten_caused_by(event: Event) -> list[Call]:
+    """Recursively flatten caused_by to extract only Call objects."""
+    calls = []
+    for e in getattr(event, 'caused_by', []):
+        if isinstance(e, Call):
+            calls.append(e)
+        elif isinstance(e, Event):
+            calls.extend(flatten_caused_by(e))
+    return calls
+
+
+def prepare_definitions_for_serialization(definitions: list) -> list:
+    """Flatten caused_by lists in all FindingInstances to only Call objects."""
+    for definition in definitions:
+        for instance in definition.instances:
+            if hasattr(instance, 'caused_by'):
+                # Flatten caused_by to only Calls
+                flattened = []
+                for e in instance.caused_by:
+                    if isinstance(e, Call):
+                        flattened.append(e)
+                    elif isinstance(e, Event):
+                        flattened.extend(flatten_caused_by(e))
+                setattr(instance, 'caused_by', flattened)
+    return definitions
 
 
 def run_detections(postprocess_context: PostprocessContext) -> None:
@@ -179,6 +206,10 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
     # Get all definitions and calculate total instances
     definitions = list(context.finding_definitions.values())
     total_instances = sum(len(defn.instances) for defn in definitions)
+
+    logger.info(f"definitions: {definitions}")
+    # Flatten caused_by lists to only Call objects before serialization
+    #definitions = prepare_definitions_for_serialization(definitions)
 
     encoder = msgspec.json.Encoder()
     json_bytes = encoder.encode(definitions)

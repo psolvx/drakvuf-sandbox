@@ -286,8 +286,9 @@ def analyze_file(
                 options.guest_working_directory = target_dir
 
             # Store paths for variable expansion in start command
-            archive_executable_path = str(target_dir / options.guest_archive_entry_path)
-            options._guest_executable_path = archive_executable_path
+            if options.start_command is None:
+                archive_executable_path = str(target_dir / options.guest_archive_entry_path)
+                options._guest_executable_path = archive_executable_path
             options._guest_working_directory = str(options.guest_working_directory)
             options._guest_target_directory = str(options.guest_target_directory)
 

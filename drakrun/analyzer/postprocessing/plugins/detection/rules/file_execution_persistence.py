@@ -55,6 +55,7 @@ class FileExecutionPersistence(BaseRule):
             '\\users\\\\appdata\\local\\google\\chrome\\user data\\',
             '\\users\\\\appdata\\roaming\\microsoft\\windows\\cookies\\',
             '\\users\\\\appdata\\roaming\\microsoft\\windows\\history\\',
+            '\\windows\\systemtemp\\google'
         ]):
             return
 

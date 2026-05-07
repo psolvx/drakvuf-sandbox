@@ -131,7 +131,7 @@ class MemoryEvent(Event):
     action: MemoryAction = MemoryAction.WRITE
     base_address: int = field(name="BaseAddress", default=0)
     region_size: int = field(name="RegionSize", default=0)
-    protection: str = field(name="Protecon", default="")
+    protection: int = field(name="Protection", default=0)
 
 
 class Confidence(StrEnum):
@@ -140,6 +140,15 @@ class Confidence(StrEnum):
     low = auto()
     medium = auto()
     high = auto()
+
+
+class Determination(StrEnum):
+    """Determination level of a detection finding"""
+
+    legitimate = auto()
+    interesting = auto()
+    suspicious = auto()
+    malicious = auto()
 
 
 class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
@@ -154,14 +163,22 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
     seqid: Optional[int] = field(name="SeqID", default=None)
     target_seqid: Optional[int] = field(name="TargetSeqID", default=None)
     confidence: Confidence = Confidence.medium
+    determination: Determination = Determination.interesting
     description: str = field(default="")
     caused_by: List[Event] = field(default_factory=list)
+
+
+    def __post_init__(self):
+        # Finding lifecycle management (not serialized)
+        setattr(self, "superseded_by", None)
+        setattr(self, "supersedes", None)
 
     @classmethod
     def from_events(
         cls,
         *events: Event,
         confidence: Confidence = Confidence.medium,
+        determination: Determination = Determination.interesting,
         pid: Optional[int] = None,
         target_pid: Optional[int] = None,
         seqid: Optional[int] = None,
@@ -175,6 +192,7 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
         Args:
             *events: One or more events that caused this finding instance
             confidence: Confidence level, default medium
+            determination: Determination level, default interesting
             pid: Override source process ID (auto-extracted from first event if None)
             target_pid: Override target process ID (auto-extracted from first event if None)
             seqid: Override source process seqid (auto-extracted from first event if None)
@@ -208,6 +226,7 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
             seqid=seqid,
             target_seqid=target_seqid,
             confidence=confidence,
+            determination=determination,
             description=description,
             caused_by=caused_by,
         )
@@ -452,8 +471,65 @@ def create_finding(
         description=instance_description or "",
     )
 
+    # Register with ProcessFindingContext for ALL finding types
+    if context.process_finding_context:
+        # Extract all seqids from events (works for any finding type)
+        seqids = set()
+        for event in events:
+            if hasattr(event, 'seqid') and event.seqid:
+                seqids.add(event.seqid)
+            if hasattr(event, 'target_seqid') and event.target_seqid:
+                seqids.add(event.target_seqid)
+
+        # Register all involved processes
+        for seqid in seqids:
+            context.process_finding_context.add_finding(seqid, title, str(confidence))
+
+    # Check for existing findings on same memory region and supersede lower-confidence ones
+    # Find base_address and target_pid from any event that has them
+    base_addr = None
+    target_pid = None
+    for event in events:
+        if hasattr(event, 'base_address'):
+            base_addr = event.base_address
+        if hasattr(event, 'target_pid'):
+            target_pid = event.target_pid
+        if base_addr and target_pid:
+            break
+
+    if base_addr and target_pid:
+        # Find and supersede lower-confidence findings
+        for existing_key, existing_definition in context.finding_definitions.items():
+            for existing_instance in existing_definition.instances:
+                if (hasattr(existing_instance, 'target_pid') and
+                    existing_instance.target_pid == target_pid and
+                    hasattr(existing_instance, 'caused_by') and
+                    any(hasattr(e, 'base_address') and e.base_address == base_addr for e in existing_instance.caused_by)):
+
+                    # Check if new finding has higher confidence
+                    confidence_order = {'low': 0, 'medium': 1, 'high': 2}
+                    new_confidence_level = confidence_order.get(str(confidence), 0)
+                    existing_confidence_level = confidence_order.get(str(existing_instance.confidence), 0)
+
+                    if new_confidence_level > existing_confidence_level:
+                        setattr(existing_instance, 'superseded_by', instance)
+                        if instance.supersedes is None:
+                            setattr(instance, 'supersedes', [])
+                        instance.supersedes.append(existing_instance)
+                        logger.info(f"Superseding finding {existing_instance.evtid} (confidence={existing_instance.confidence}) with {instance.evtid} (confidence={confidence}) for region 0x{base_addr:x}")
+
     # Add instance to definition
     context.finding_definitions[key].add_instance(instance)
 
     return instance
+
+
+def get_active_findings() -> List[FindingInstance]:
+    """Get only non-superseded findings for reporting."""
+    active_findings = []
+    for definition in context.finding_definitions.values():
+        for instance in definition.instances:
+            if instance.superseded_by is None:
+                active_findings.append(instance)
+    return active_findings
  

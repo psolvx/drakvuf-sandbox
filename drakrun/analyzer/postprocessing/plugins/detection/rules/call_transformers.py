@@ -92,6 +92,23 @@ class CallTransformers(BaseRule):
         if not script_content:
             return None
 
+        # Filter out known benign PowerShell module manifests that appear in every session
+        # These are module metadata files (.psd1), not actual scripts
+        known_manifests = [
+            "Microsoft.PowerShell.Management",  # Shown in example
+            "Microsoft.PowerShell.Security",
+            "Microsoft.PowerShell.Utility",
+            "Microsoft.PowerShell.Core",
+            # Add more as needed
+        ]
+
+        # Check if content is a module manifest (starts with @{) and contains known module name
+        if script_content.lstrip().startswith("@{"):
+            for known_module in known_manifests:
+                if known_module in script_content:
+                    logger.debug(f"Filtering out known benign PowerShell manifest: {known_module}")
+                    return None
+
         logger.info(f"extracted script content {script_content}")
         return PowerShellScriptEvent.from_call(
             call,
