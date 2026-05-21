@@ -11,7 +11,7 @@ from . import context
 from .engine import CallbackInfo, DetectionEngine
 from .logging_config import setup_logging, log_tree
 from .parser import parse_file
-from . import registry
+from . import rule_registry
 from sigma.collection import SigmaCollection
 from .sigma.backend import ConvertedRule, DrakvufSandboxBackend
 from .sigma.pipelines import get_pipelines
@@ -66,8 +66,8 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
 
     if drakmon_log_path.exists():
         with DetectionEngine(postprocess_context) as engine:
-            logger.info(f"Registering {len(registry.rules)} rules")
-            for rule_cls in registry.rules:
+            logger.info(f"Registering {len(rule_registry.rules)} rules")
+            for rule_cls in rule_registry.rules:
                 engine.register_rule(rule_cls())
 
             backend = DrakvufSandboxBackend(
@@ -81,14 +81,14 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                            Path("/opt/sigma/rules-threat-hunting/windows/"),
                             Path("/opt/sigma-rules/rules/")
                         ]
-            rules_paths = [Path("/opt/sigma/rules/windows/test/")]
+            rules_paths = []
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
 
-            logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
-            logger.info(f"{results[0]}")
-            logger.info(f"{results[0].query.to_nnf()}")
+            #logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
+            #logger.info(f"{results[0]}")
+            #logger.info(f"{results[0].query.to_nnf()}")
 
             # Collect detailed statistics about unsupported rules
             unsupported_by_category = {}  # logsource -> count
@@ -126,10 +126,10 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
             converted_rules = len(results)
             unsupported_rules = len(backend.errors)
 
-            logger.info(f"Sigma rule conversion complete:")
-            logger.info(f"  Total rules: {total_rules}")
-            logger.info(f"  Converted: {converted_rules} ({100*converted_rules/total_rules:.1f}%)")
-            logger.info(f"  Unsupported: {unsupported_rules} ({100*unsupported_rules/total_rules:.1f}%)")
+            #logger.info(f"Sigma rule conversion complete:")
+            #logger.info(f"  Total rules: {total_rules}")
+            #logger.info(f"  Converted: {converted_rules} ({100*converted_rules/total_rules:.1f}%)")
+            #logger.info(f"  Unsupported: {unsupported_rules} ({100*unsupported_rules/total_rules:.1f}%)")
 
             if unsupported_by_category:
                 logger.info(f"Unsupported by category ({len(unsupported_by_category)} categories, {sum(unsupported_by_category.values())} rules):")

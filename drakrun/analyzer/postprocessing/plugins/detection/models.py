@@ -83,8 +83,8 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
             proc = context.process_tree.get_process_for_evtid(self.pid, self.evtid)
             if not proc:
                 proc = context.process_tree.get_process(self.pid)
-                if proc:
-                    force_setattr(self, "seqid", proc.seqid)
+            if proc:
+                force_setattr(self, "seqid", proc.seqid)
         force_setattr(self, "source_process", proc)
 
         proc = None
@@ -92,8 +92,8 @@ class Event(Struct, kw_only=True, omit_defaults=True, dict=True, frozen=True):
             proc = context.process_tree.get_process_for_evtid(self.target_pid, self.evtid)
             if not proc:
                 proc = context.process_tree.get_process(self.target_pid)
-                if proc:
-                    force_setattr(self, "target_seqid", proc.seqid)
+            if proc:
+                force_setattr(self, "target_seqid", proc.seqid)
         force_setattr(self, "target_process", proc)
 
         # Handle ImageLoadEvent - ProcessName might not be in the event but can be populated from process tree
@@ -121,6 +121,7 @@ class Call(Event):
     tid: int = field(name="TID", default=0)
     method: str = field(name="Method", default="")
     args: Dict[str, Any] = field(name="Arguments", default_factory=dict)
+    # additional information obtained by drakvuf from call arguments
     dereferenced: Dict[str, Any] = field(name="Dereferenced", default_factory=dict)
     return_value: int = field(name="ReturnValue", default=0)
 
@@ -132,6 +133,27 @@ class MemoryEvent(Event):
     base_address: int = field(name="BaseAddress", default=0)
     region_size: int = field(name="RegionSize", default=0)
     protection: int = field(name="Protection", default=0)
+    # Optional metadata for resolved symbols (not serialized from JSON)
+    symbols: List[Dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self):
+        """Resolve symbols for this memory event."""
+        # Call parent's __post_init__ first to set seqid and source_process
+        super().__post_init__()
+
+        # Resolve symbols if symbol_tracker is available
+        try:
+            from .plugins.detection.rules.symbol_tracker import symbol_tracker
+            if symbol_tracker and self.target_seqid:
+                resolved = symbol_tracker.resolve_symbols_in_range(
+                    self.target_seqid,
+                    self.base_address,
+                    self.region_size if self.region_size > 0 else 1
+                )
+                self.symbols.extend(resolved)
+        except Exception:
+            # Symbol resolution might not be available during initialization
+            pass
 
 
 class Confidence(StrEnum):
@@ -344,6 +366,22 @@ class ImageLoadEvent(Event):
     base_address: int = field(name="DllBase", default="")
 
 
+class DllLoadedEvent(Event):
+    """DLL loaded event from apimon with symbol RVA mappings."""
+
+    dll_name: str = field(name="DllName", default="")
+    dll_base: int = field(name="DllBase", default=0)
+    rva: Dict[str, int] = field(name="Rva", default_factory=dict)
+
+
+class RpcEvent(Event):
+    """RPC call event from rpcmon for COM/DCOM detection."""
+
+    interface_id: str = field(name="InterfaceId", default="")
+    proc_num: int = field(name="ProcNum", default=0)
+    method: str = field(name="Method", default="")
+
+
 class CreateRemoteThreadEvent(Event):
     """Create remote thread event for sigma rules (create_remote_thread category)."""
 
@@ -471,19 +509,13 @@ def create_finding(
         description=instance_description or "",
     )
 
-    # Register with ProcessFindingContext for ALL finding types
-    if context.process_finding_context:
-        # Extract all seqids from events (works for any finding type)
-        seqids = set()
-        for event in events:
-            if hasattr(event, 'seqid') and event.seqid:
-                seqids.add(event.seqid)
-            if hasattr(event, 'target_seqid') and event.target_seqid:
-                seqids.add(event.target_seqid)
-
-        # Register all involved processes
-        for seqid in seqids:
-            context.process_finding_context.add_finding(seqid, title, str(confidence))
+    # Register findings on Process objects
+    # Extract all involved processes from events
+    for event in events:
+        if hasattr(event, 'source_process') and event.source_process:
+            event.source_process.findings.add((title, str(confidence)))
+        if hasattr(event, 'target_process') and event.target_process:
+            event.target_process.findings.add((title, str(confidence)))
 
     # Check for existing findings on same memory region and supersede lower-confidence ones
     # Find base_address and target_pid from any event that has them

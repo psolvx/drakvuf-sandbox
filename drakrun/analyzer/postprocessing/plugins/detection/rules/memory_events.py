@@ -5,7 +5,7 @@ from typing import List, Optional
 
 from ..expr import f
 from ..models import Call, MemoryAction, MemoryEvent
-from ..registry import rule
+from ..rule_registry import rule
 from .base import BaseRule, on
 
 logger = logging.getLogger(__name__)
@@ -37,13 +37,9 @@ class MemoryEvents(BaseRule):
         protection = call.args.get("Protect", 0)
 
         if region_size > 0:
-            return MemoryEvent(
+            return MemoryEvent.from_call(
+                call,
                 action=MemoryAction.ALLOCATE,
-                pid=call.pid,
-                evtid=call.evtid,
-                timestamp=call.timestamp,
-                process_name=call.process_name,
-                target_pid=call.target_pid,
                 base_address=base_address,
                 region_size=region_size,
                 protection=protection if protection else 0,
@@ -70,13 +66,9 @@ class MemoryEvents(BaseRule):
         )
 
         if region_size > 0:
-            return MemoryEvent(
+            return MemoryEvent.from_call(
+                call,
                 action=MemoryAction.WRITE,
-                pid=call.pid,
-                evtid=call.evtid,
-                timestamp=call.timestamp,
-                process_name=call.process_name,
-                target_pid=call.target_pid,
                 base_address=base_address,
                 region_size=region_size,
                 caused_by=[call],
@@ -97,16 +89,13 @@ class MemoryEvents(BaseRule):
 
         # Extract protection from arguments (AllocationProtection)
         protection = call.args.get("Win32Protect", 0)
+        view_size = call.dereferenced.get("ViewSize", 0x1000)
 
-        return MemoryEvent(
+        return MemoryEvent.from_call(
+            call,
             action=MemoryAction.MAP,
-            evtid=call.evtid,
-            timestamp=call.timestamp,
-            process_name=call.process_name,
-            pid=call.pid,
-            target_pid=call.target_pid,
             base_address=base_address,
-            region_size=call.dereferenced.get("ViewSize", 0x1000),
+            region_size=view_size,
             protection=protection if protection else 0,
             caused_by=[call],
         )
@@ -122,15 +111,10 @@ class MemoryEvents(BaseRule):
         if not start_address:
             return None
 
-        return MemoryEvent(
+        return MemoryEvent.from_call(
+            call,
             action=MemoryAction.EXECUTE,
-            evtid=call.evtid,
-            timestamp=call.timestamp,
-            process_name=call.process_name,
             base_address=start_address,
-            pid=call.pid,
-            target_pid=call.target_pid,
-            target_tid=call.target_tid,
             region_size=0,
             caused_by=[call],
         )
@@ -153,20 +137,14 @@ class MemoryEvents(BaseRule):
         events = []
         for addr in addresses:
             if addr:
-                events.append(
-                    MemoryEvent(
-                        action=MemoryAction.EXECUTE,
-                        evtid=call.evtid,
-                        timestamp=call.timestamp,
-                        process_name=call.process_name,
-                        base_address=addr,
-                        pid=call.pid,
-                        target_pid=call.target_pid,
-                        target_tid=call.target_tid,
-                        region_size=0,
-                        caused_by=[call],
-                    )
-                )
+                events.append(MemoryEvent.from_call(
+                    call,
+                    action=MemoryAction.EXECUTE,
+                    base_address=addr,
+                    region_size=0,
+                    caused_by=[call],
+                ))
+
         return events if events else None
 
     @on(Call, f.method == "NtProtectVirtualMemory")
@@ -181,15 +159,11 @@ class MemoryEvents(BaseRule):
 
         region_size = call.dereferenced.get("RegionSize", 0)
         new_protect = call.args.get("NewProtectWin32", 0)
-        logger.info(f"Tracked protect {hex(base_address)} {call.source_process.procname} -> {call.target_process.procname} {hex(new_protect)}")
+
         if region_size > 0:
-            return MemoryEvent(
+            return MemoryEvent.from_call(
+                call,
                 action=MemoryAction.PROTECT,
-                pid=call.pid,
-                evtid=call.evtid,
-                timestamp=call.timestamp,
-                process_name=call.process_name,
-                target_pid=call.target_pid,
                 base_address=base_address,
                 region_size=region_size,
                 protection=new_protect if new_protect else 0,

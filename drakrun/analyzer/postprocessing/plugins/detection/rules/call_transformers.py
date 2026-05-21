@@ -11,7 +11,7 @@ from ..models import (
     PipeCreateEvent,
     DriverLoadEvent,
 )
-from ..registry import rule
+from ..rule_registry import rule
 from .base import BaseRule, on
 
 import logging
@@ -68,7 +68,7 @@ class CallTransformers(BaseRule):
         #if not from_module:
         #    return None
 
-        from_module_lower = from_module.lower()
+        #from_module_lower = from_module.lower()
         #if "powershell" not in from_module_lower and "system.management.automation" not in from_module_lower:
         #    return None
 
@@ -95,11 +95,10 @@ class CallTransformers(BaseRule):
         # Filter out known benign PowerShell module manifests that appear in every session
         # These are module metadata files (.psd1), not actual scripts
         known_manifests = [
-            "Microsoft.PowerShell.Management",  # Shown in example
+            "Microsoft.PowerShell.Management",
             "Microsoft.PowerShell.Security",
             "Microsoft.PowerShell.Utility",
             "Microsoft.PowerShell.Core",
-            # Add more as needed
         ]
 
         # Check if content is a module manifest (starts with @{) and contains known module name
@@ -127,9 +126,8 @@ class CallTransformers(BaseRule):
         file_handle = call.args.get("FileHandle", "")
         if not file_handle:
             return None
-
-        # Try to get pipe name from dereferenced args or extract from FileHandle
-        pipe_name = call.dereferenced.get("FileHandle", file_handle)
+        
+        pipe_name = file_handle
 
         return PipeCreateEvent.from_call(
             call,

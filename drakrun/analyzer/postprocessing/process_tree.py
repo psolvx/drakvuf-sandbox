@@ -25,6 +25,8 @@ class Process:
     args: List[str]
     parent: Optional["Process"] = None
     children: List["Process"] = field(default_factory=list)
+    # Findings involving this process: set of (title, confidence) tuples
+    findings: set[tuple[str, str]] = field(default_factory=set)
 
     def __str__(self) -> str:
         return f"{pathlib.PureWindowsPath(self.procname).name}(pid={self.pid}, seq={self.seqid}) {self.args}"
@@ -105,7 +107,7 @@ class ProcessTree:
         for process in self.processes:
             if process.pid == pid:
                 if evtid >= process.evtid_from and (
-                    (not process.evtid_to) or evtid <= process.evtid_to
+                    (not process.evtid_to) or (evtid <= process.evtid_to)
                 ):
                     return process
         return None

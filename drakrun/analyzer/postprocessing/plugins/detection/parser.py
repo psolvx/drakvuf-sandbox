@@ -21,6 +21,8 @@ from .models import (
     NetworkConnectionEvent,
     DnsQueryEvent,
     ImageLoadEvent,
+    DllLoadedEvent,
+    RpcEvent,
 )
 from .path_utils import normalize_paths_recursive
 
@@ -104,6 +106,27 @@ def _preprocess_dict(raw: dict) -> dict:
 
 _decoder = msgspec.json.Decoder()
 
+# Track the maximum EventUID seen so far for auto-assignment
+_max_seen_eventuid: int = 0
+
+
+def _assign_eventuid(raw: dict) -> dict:
+    """Assign auto-incremented EventUID to events that don't have one.
+
+    Continues from the maximum EventUID seen in the log so far.
+    """
+    global _max_seen_eventuid
+    if "EventUID" not in raw:
+        raw = raw.copy()  # Don't mutate original
+        raw["EventUID"] = _max_seen_eventuid + 1
+        _max_seen_eventuid += 1
+    else:
+        # Update max to be at least this EventUID
+        evtid = raw["EventUID"]
+        if isinstance(evtid, int) and evtid > _max_seen_eventuid:
+            _max_seen_eventuid = evtid
+    return raw
+
 
 def parse_entry(line: bytes) -> Optional[Event]:
     """Parse a single JSON line into a Call or Event object."""
@@ -111,6 +134,9 @@ def parse_entry(line: bytes) -> Optional[Event]:
         raw = _decoder.decode(line)
         if not isinstance(raw, dict):
             return None
+
+        # Assign EventUID if missing (e.g., for dll_loaded events)
+        raw = _assign_eventuid(raw)
 
         plugin = raw.get("Plugin", "")
         event = raw.get("Event", "")
@@ -128,6 +154,12 @@ def parse_entry(line: bytes) -> Optional[Event]:
             case ("apimon", "dll_discovered"):
                 return msgspec.convert(raw, ImageLoadEvent)
 
+            # apimon dll_loaded creates DllLoadedEvent with RVA mappings
+            case ("apimon", "dll_loaded"):
+                evt = msgspec.convert(raw, DllLoadedEvent)
+                logger.info(f"dll loaded {evt}")
+                return evt
+
             # procmon creates ProcessCreationEvent
             case ("procmon", _):
                 return _parse_procmon(raw)
@@ -143,6 +175,10 @@ def parse_entry(line: bytes) -> Optional[Event]:
             # regmon creates registry events
             case ("regmon", _):
                 return _parse_regmon(raw)
+
+            # rpcmon creates RPC events
+            case ("rpcmon", _):
+                return _parse_rpcmon(raw)
 
             case _:
                 return None
@@ -260,6 +296,36 @@ def _parse_regmon(raw: dict) -> Optional[Event]:
     event_data["ValueData"] = value_data
 
     return msgspec.convert(event_data, event_class)
+
+
+def _parse_rpcmon(raw: dict) -> Optional[RpcEvent]:
+    """Parse rpcmon entry - returns RpcEvent for COM/DCOM detection."""
+    # Extract InterfaceId from Extra (list of dicts)
+    # Format: [{"InterfaceId": "\"00020400-0000-0000-C000-000000000046\""}]
+    extra = raw.get("Extra", [])
+    interface_id = ""
+    if isinstance(extra, list) and extra:
+        first_extra = extra[0]
+        if isinstance(first_extra, dict):
+            interface_id = first_extra.get("InterfaceId", "")
+            # Strip quotes if present
+            if interface_id and interface_id.startswith('"'):
+                interface_id = interface_id.strip('"')
+
+    # Extract ProcNum from ExtraNum (list of dicts)
+    # Format: [{"ProcNum": 6}]
+    extra_num = raw.get("ExtraNum", [])
+    proc_num = 0
+    if isinstance(extra_num, list) and extra_num:
+        first_extra_num = extra_num[0]
+        if isinstance(first_extra_num, dict):
+            proc_num = first_extra_num.get("ProcNum", 0)
+
+    event_data = raw.copy()
+    event_data["InterfaceId"] = interface_id
+    event_data["ProcNum"] = proc_num
+
+    return msgspec.convert(event_data, RpcEvent)
 
 
 def _parse_procmon(raw: dict) -> Optional[ProcessCreationEvent]:

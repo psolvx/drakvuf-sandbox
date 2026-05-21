@@ -2,13 +2,13 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from intervaltree import IntervalTree
 
 from ..expr import f
 from ..models import Call, Confidence, MemoryAction, MemoryEvent, create_finding, FindingInstance
-from ..registry import rule
+from ..rule_registry import rule
 from .base import BaseRule, on
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,10 @@ class ThreadContext:
     context_call: Call  # most recent context modification
 
 
+# Global reference to the rule instance
+process_injection_rule = None
+
+
 @rule
 class GenericProcessInjection(BaseRule):
     """Detects process injection by correlating memory writes with execution."""
@@ -65,6 +69,10 @@ class GenericProcessInjection(BaseRule):
         self.reported_windows: Set[tuple[str, int]] = set()
         # Track reported propagate: ("propagate", hwnd, data)
         self.reported_propagate: Set[tuple[str, str, int]] = set()
+
+        # Set global reference for access by other rules
+        global process_injection_rule
+        process_injection_rule = self
 
     def is_executable_protection(self, protection: int) -> bool:
         """Check if memory protection is executable.
@@ -160,6 +168,30 @@ class GenericProcessInjection(BaseRule):
         """Track cross-process memory writes in IntervalTree and detect alloc+write."""
         if event.region_size == 0:
             return None
+
+        # Check for symbol overwrites (DLL hooking)
+        if event.symbols:
+            for symbol in event.symbols:
+                symbol_key = (event.target_seqid, symbol["dll_name"], symbol["func_name"])
+                if symbol_key not in self.reported_regions:
+                    self.reported_regions.add(symbol_key)
+
+                    source_proc = event.source_process
+                    target_proc = event.target_process
+                    source_name = source_proc.procname if source_proc else "unknown"
+                    target_name = target_proc.procname if target_proc else "unknown"
+
+                    return create_finding(
+                        "DLL symbol overwrite",
+                        event,
+                        description="Memory write overwrites known DLL function - possible hooking or code injection",
+                        instance_description=(
+                            f"Write at 0x{event.base_address:x} overwrites "
+                            f"{symbol['dll_name']}!{symbol['func_name']} at 0x{symbol['address']:x} "
+                            f"by {source_name} -> {target_name}"
+                        ),
+                        confidence=Confidence.high,
+                    )
 
         target_pid = event.target_pid
         target_seqid = event.target_seqid
@@ -415,8 +447,8 @@ class GenericProcessInjection(BaseRule):
             return
 
         addresses = [
-            wow64_ctx.get("Eip", 0),
-            wow64_ctx.get("Eax", 0),
+            wow64_ctx.get("eip", 0),
+            wow64_ctx.get("eax", 0),
         ]
         valid_addresses = [a for a in addresses if a > 0]
 
@@ -570,7 +602,7 @@ class GenericProcessInjection(BaseRule):
         self.reported.add(finding_key)
 
         # Build caused_by - include MemoryEvents and Calls (will be flattened before serialization)
-        caused_by: List = list(exec_event.caused_by)  # Include Calls from exec_event
+        caused_by: List = list([exec_event])  # Include Calls from exec_event
         if region.alloc_event:
             caused_by.append(region.alloc_event)
         caused_by.extend(region.write_events)

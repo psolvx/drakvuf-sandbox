@@ -1,28 +1,31 @@
 """File execution/loading persistence detection with correlation."""
 
-from typing import Dict
-from ..expr import f
+import logging
+import os
+from typing import Dict, Set, Tuple
+
 from ..models import FileCreateEvent, ProcessCreationEvent, ImageLoadEvent
-from ..registry import rule
+from ..rule_registry import rule
 from .base import BaseRule, on
 from ..models import create_finding, Confidence
-
-import logging
+from ..process_analysis import is_legitimate_file_execution
 
 logger = logging.getLogger(__name__)
 
 
 @rule
-class FileExecutionPersistence(BaseRule):
+class DroppedFileExecution(BaseRule):
     """Detect file execution/loading persistence: track file writes and correlate with execution."""
 
-    name = "File Execution Persistence"
+    name = "Dropped file execution"
 
     def __init__(self):
         super().__init__()
         # Track file writes and their correlated events
         # Structure: {filename: {'event': FileCreateEvent, 'correlated': [events]}}
         self.file_writes: Dict[str, Dict] = {}
+        # Track correlated (dllname, seqid) pairs for deduplication
+        self.correlated_dlls: Set[Tuple[str, int]] = set()
 
     @on(FileCreateEvent)
     def track_file_write(self, event: FileCreateEvent) -> None:
@@ -48,17 +51,7 @@ class FileExecutionPersistence(BaseRule):
 
         # Skip common system locations and noise
         lower_path = filename.lower()
-        if any(pattern in lower_path for pattern in [
-            '\\windows\\prefetch\\',
-            '\\programdata\\microsoft\\windows\\wer\\',
-            '\\users\\\\appdata\\local\\microsoft\\windows\\inetcache\\',
-            '\\users\\\\appdata\\local\\google\\chrome\\user data\\',
-            '\\users\\\\appdata\\roaming\\microsoft\\windows\\cookies\\',
-            '\\users\\\\appdata\\roaming\\microsoft\\windows\\history\\',
-            '\\windows\\systemtemp\\google'
-        ]):
-            return
-
+        
         # Only track files with executable/common extensions
         executable_extensions = {
             '.exe', '.dll', '.sys', '.bat', '.cmd', '.ps1', '.psm1', '.psd1',
@@ -99,11 +92,27 @@ class FileExecutionPersistence(BaseRule):
     def correlate_dll_load(self, event: ImageLoadEvent) -> None:
         """Correlate DLL loads with file writes."""
         dll_path = event.image_loaded
+        seqid = event.seqid if hasattr(event, 'seqid') else None
+
+        # Skip if DLL name equals process name (already represented by process creation)
+        if seqid is not None and hasattr(event, 'process_name'):
+            import os
+            dll_name = os.path.basename(dll_path).lower() if dll_path else ''
+            proc_name = os.path.basename(event.process_name).lower() if event.process_name else ''
+            if dll_name and proc_name and dll_name == proc_name:
+                logger.debug(f"Skipping load event where dllname == procname: {dll_path}")
+                return
 
         for filename, change in self.file_writes.items():
             if filename.lower() in dll_path.lower():
+                # Deduplicate: only one load event per (dllname, seqid)
+                dll_key = (dll_path, seqid) if seqid is not None else (dll_path, None)
+                if dll_key in self.correlated_dlls:
+                    continue
+
                 if event not in change['correlated']:
                     change['correlated'].append(event)
+                    self.correlated_dlls.add(dll_key)
                     logger.info(f"Correlated DLL load: {filename} loaded as {dll_path}")
 
     def finalize(self) -> None:
@@ -115,29 +124,38 @@ class FileExecutionPersistence(BaseRule):
             file_event = change['event']
             correlated_events = change['correlated']
 
-            # Build caused_by list with file write and all correlated events
-            caused_by = [file_event] + correlated_events
-
-            # Create description based on correlation types
-            process_creations = sum(1 for e in correlated_events if isinstance(e, ProcessCreationEvent))
-            dll_loads = sum(1 for e in correlated_events if isinstance(e, ImageLoadEvent))
-
-            # Specific instance description
-            if process_creations > 0 and dll_loads > 0:
-                instance_desc = f"File {filename} written to disk, then executed {process_creations} time(s) and loaded {dll_loads} time(s)"
-            elif process_creations > 0:
-                instance_desc = f"File {filename} written to disk, then executed {process_creations} time(s)"
+            # Check for legitimate file execution patterns
+            for event in correlated_events:
+                if isinstance(event, ProcessCreationEvent):
+                    if is_legitimate_file_execution(filename, event.source_process):
+                        logger.info(f"Skipping legitimate file execution: {filename}")
+                        break
             else:
-                instance_desc = f"File {filename} written to disk, then loaded as DLL {dll_loads} time(s)"
+                # No break - no legitimate pattern found, create finding
+                # Build caused_by list with file write and all correlated events
+                caused_by = [file_event] + correlated_events
 
-            create_finding(
-                "File Execution Persistence",
-                *caused_by,
-                description="File written to disk then executed or loaded",
-                instance_description=instance_desc,
-                confidence=Confidence.high,
-                tags=['persistence', 'file_execution'],
-            )
+                # Create description based on correlation types
+                process_creations = sum(1 for e in correlated_events if isinstance(e, ProcessCreationEvent))
+                dll_loads = sum(1 for e in correlated_events if isinstance(e, ImageLoadEvent))
+
+                # Specific instance description
+                if process_creations > 0 and dll_loads > 0:
+                    instance_desc = f"File {filename} written to disk, then executed {process_creations} time(s) and loaded {dll_loads} time(s)"
+                elif process_creations > 0:
+                    instance_desc = f"File {filename} written to disk, then executed {process_creations} time(s)"
+                else:
+                    instance_desc = f"File {filename} written to disk, then loaded as DLL {dll_loads} time(s)"
+
+                create_finding(
+                    "File Execution Persistence",
+                    *caused_by,
+                    description="File written to disk then executed or loaded",
+                    instance_description=instance_desc,
+                    confidence=Confidence.high,
+                    tags=['persistence', 'file_execution'],
+                )
 
         # Clear tracked files after finalizing
         self.file_writes.clear()
+        self.correlated_dlls.clear()

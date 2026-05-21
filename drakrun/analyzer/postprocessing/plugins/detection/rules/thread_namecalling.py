@@ -10,7 +10,7 @@ from typing import Optional
 
 from ..expr import f
 from ..models import Call, Confidence, create_finding
-from ..registry import rule
+from ..rule_registry import rule
 from .base import BaseRule, on
 
 logger = logging.getLogger(__name__)

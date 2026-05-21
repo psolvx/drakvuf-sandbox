@@ -282,13 +282,19 @@ def analyze_file(
                 guest_target_directory=options.guest_target_directory,
                 archive_password=options.archive_password,
             )
-            if options.guest_working_directory is None:
-                options.guest_working_directory = target_dir
-
             # Store paths for variable expansion in start command
             if options.start_command is None:
                 archive_executable_path = str(target_dir / options.guest_archive_entry_path)
                 options._guest_executable_path = archive_executable_path
+
+                # Set working directory to the archive entry's parent directory
+                if options.guest_working_directory is None:
+                    options.guest_working_directory = pathlib.PureWindowsPath(
+                        archive_executable_path
+                    ).parent
+            elif options.guest_working_directory is None:
+                options.guest_working_directory = target_dir
+
             options._guest_working_directory = str(options.guest_working_directory)
             options._guest_target_directory = str(options.guest_target_directory)
 
@@ -297,7 +303,7 @@ def analyze_file(
                     f"Archive mode: setting start_command from archive_entry_path: {archive_executable_path}"
                 )
                 log.info(
-                    f"  target_dir={target_dir}, guest_archive_entry_path={options.guest_archive_entry_path}"
+                    f"  target_dir={target_dir}, guest_working_directory={options.guest_working_directory} guest_archive_entry_path={options.guest_archive_entry_path}"
                 )
                 start_method, options.start_command = get_startup_method_and_argv(
                     archive_executable_path, preferred_start_method

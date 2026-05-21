@@ -11,7 +11,7 @@ class BaseRule(ABC):
     """
 
     # Rule metadata (override in subclasses)
-    name: str = None  # Required
+    name: str = None
     title: str = None
     description: str = None
     tags: list = []

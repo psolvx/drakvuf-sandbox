@@ -9,11 +9,6 @@ process_tree: ProcessTree = None
 # Global registry to store finding definitions keyed by (rule_id, title)
 finding_definitions: Dict[Tuple[Optional[str], str], Any] = {}
 
-# Process finding context - directly available for rules to import
-# Use: from ..context import process_finding_context
-# Will be initialized in engine.py
-process_finding_context = None
-
 
 def make_serializable(obj: Any) -> Any:
     if isinstance(obj, Process):

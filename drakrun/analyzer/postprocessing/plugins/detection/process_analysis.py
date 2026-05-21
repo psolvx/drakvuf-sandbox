@@ -1,63 +1,12 @@
 """Process analysis utilities for false positive filtering."""
 
-from typing import Optional, Set
+import re
+from typing import Optional
 
-# Track processes involved in findings (global context)
-class ProcessFindingContext:
-    """Track which processes have findings and their importance.
-
-    Uses seqid instead of pid because pid can repeat when processes exit
-    and new processes start with the same pid.
-    """
-
-    def __init__(self):
-        # seqid -> set of finding titles
-        self.process_findings: dict[int, Set[str]] = {}
-        # seqid -> set of finding confidences
-        self.process_confidences: dict[int, Set[str]] = {}
-
-    def add_finding(self, seqid: int, finding_title: str, confidence: str):
-        """Record that a process was involved in a finding."""
-        if seqid not in self.process_findings:
-            self.process_findings[seqid] = set()
-            self.process_confidences[seqid] = set()
-
-        self.process_findings[seqid].add(finding_title)
-        self.process_confidences[seqid].add(confidence)
-
-    def has_important_findings(self, seqid: int) -> bool:
-        """Check if process has findings beyond low confidence."""
-        if seqid not in self.process_confidences:
-            return False
-
-        # Return True if process has medium or high confidence findings
-        return any(conf in ['medium', 'high'] for conf in self.process_confidences[seqid])
-
-    def is_involved_in_findings(self, seqid: int) -> bool:
-        """Check if process was involved in any findings."""
-        return seqid in self.process_findings
-
-    def get_finding_count(self, seqid: int) -> int:
-        """Get number of findings for a process."""
-        return len(self.process_findings.get(seqid, set()))
-
-    def get_confidence_highest(self, seqid: int) -> str:
-        """Get highest confidence level for findings on this process."""
-        confidences = self.process_confidences.get(seqid, set())
-        if 'high' in confidences:
-            return 'high'
-        elif 'medium' in confidences:
-            return 'medium'
-        elif 'low' in confidences:
-            return 'low'
-        return None
+from ...process_tree import Process
 
 
-# Global context instance (will be set in context.py)
-process_finding_context = ProcessFindingContext()
-
-
-def is_system_process(proc) -> bool:
+def is_system_process(proc: Process) -> bool:
     """Check if process is a Windows system process using full path."""
     if not proc or not proc.procname:
         return False
@@ -71,60 +20,38 @@ def is_system_process(proc) -> bool:
     ])
 
 
-def is_legitimate_process_pair(source_proc, target_proc) -> bool:
-    """Check if source->target is a known legitimate process interaction using full paths."""
-    if not source_proc or not target_proc:
+def is_legitimate_file_execution(file_path: str, source_proc: Process) -> bool:
+    """Check if this is a known legitimate file execution pattern."""
+    if not source_proc or not file_path:
         return False
 
-    source_path_lower = source_proc.procname.lower()
-    target_path_lower = target_proc.procname.lower()
+    file_lower = file_path.lower()
+    source_lower = source_proc.procname.lower()
 
-    # Only use full-path-based patterns
-    legitimate_pairs = [
-        # Service host interactions (must be in system32)
-        ('\\system32\\svchost.exe', '\\system32\\dllhost.exe'),
-        ('\\syswow64\\svchost.exe', '\\syswow64\\dllhost.exe'),
-        ('\\system32\\svchost.exe', '\\system32\\svchost.exe'),
-        ('\\syswow64\\svchost.exe', '\\syswow64\\svchost.exe'),
-        ('\\system32\\searchindexer.exe', '\\system32\\searchprotocolhost.exe'),
-        ('\\syswow64\\searchindexer.exe', '\\syswow64\\searchprotocolhost.exe'),
-        # System process self-interaction (e.g., lsass self-injection)
-        ('\\system32\\lsass.exe', '\\system32\\lsass.exe'),
-        ('\\syswow64\\lsass.exe', '\\syswow64\\lsass.exe'),
-    ]
+    # Google Updater: temp files spawned by GoogleUpdater
+    # C:\Windows\SystemTemp\GoogleUpdater_chrome_Unpacker_BeginUnzipping1524_2010314374\UpdaterSetup.exe
+    # C:\Windows\SystemTemp\Google4956_282003969\bin\updater.exe
+    if re.search(r'\\windows\\systemtemp\\google.*\\(updatersetup\.exe|updater\.exe)$', file_lower):
+        if '\\google\\google updater\\' in source_lower:
+            return True
 
-    for source_pattern, target_pattern in legitimate_pairs:
-        if source_pattern in source_path_lower and target_pattern in target_path_lower:
+    # Google Updater: temp updater spawning installed updater, or vice versa
+    # Any updater.exe from GoogleUpdater paths executing another GoogleUpdater path
+    if 'updater.exe' in file_lower and 'updater.exe' in source_lower:
+        if '\\google\\' in file_lower and '\\google\\' in source_lower:
+            return True
+
+    # Windows Defender: definition updates
+    # C:\ProgramData\Microsoft\Windows Defender\Definition Updates\{GUID}\mpengine.dll
+    if '\\windows defender\\definition updates\\' in file_lower:
+        if '\\windows defender\\platform\\' in source_lower and 'msmpeng.exe' in source_lower:
+            return True
+
+    # Windows Defender: patch updates
+    # C:\Windows\SoftwareDistribution\Download\Install\AM_Delta_Patch_1.449.457.0.exe
+    if re.search(r'\\windows\\softwaredistribution\\download\\install\\am_delta_patch_.*\.exe$', file_lower):
+        if '\\system32\\mpsigstub.exe' in source_lower:
             return True
 
     return False
 
-
-def should_skip_process_interaction(source_proc, target_proc, finding_context: ProcessFindingContext) -> bool:
-    """
-    Determine if we should skip creating a finding for this process interaction.
-
-    Returns True if:
-    - Known legitimate process pair
-    - Both processes already have findings (reduce noise)
-    """
-    if not source_proc or not target_proc:
-        return False
-
-    # Skip known legitimate pairs
-    if is_legitimate_process_pair(source_proc, target_proc):
-        return True
-
-    # Skip if both processes already have findings (reduce noise)
-    # Use seqid to handle PID reuse correctly
-    source_seqid = source_proc.seqid if hasattr(source_proc, 'seqid') else None
-    target_seqid = target_proc.seqid if hasattr(target_proc, 'seqid') else None
-
-    if source_seqid and target_seqid:
-        source_has_findings = finding_context.is_involved_in_findings(source_seqid)
-        target_has_findings = finding_context.is_involved_in_findings(target_seqid)
-
-        if source_has_findings and target_has_findings:
-            return True
-
-    return False

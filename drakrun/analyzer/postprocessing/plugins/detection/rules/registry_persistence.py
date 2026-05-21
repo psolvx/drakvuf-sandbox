@@ -3,7 +3,7 @@
 from typing import Dict
 from ..expr import f
 from ..models import RegistrySetEvent, ImageLoadEvent, ProcessCreationEvent
-from ..registry import rule
+from ..rule_registry import rule
 from .base import BaseRule, on
 from ..models import create_finding, Confidence
 
