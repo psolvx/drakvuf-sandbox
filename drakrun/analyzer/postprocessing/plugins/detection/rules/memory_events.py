@@ -91,6 +91,7 @@ class MemoryEvents(BaseRule):
         protection = call.args.get("Win32Protect", 0)
         view_size = call.dereferenced.get("ViewSize", 0x1000)
 
+        logger.debug(f"Tracked {call.method} at {base_address}")
         return MemoryEvent.from_call(
             call,
             action=MemoryAction.MAP,
@@ -157,7 +158,7 @@ class MemoryEvents(BaseRule):
         if not base_address:
             return None
 
-        region_size = call.dereferenced.get("RegionSize", 0)
+        region_size = call.dereferenced.get("RegionSize", 0) 
         new_protect = call.args.get("NewProtectWin32", 0)
 
         if region_size > 0:

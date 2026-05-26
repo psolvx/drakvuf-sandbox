@@ -57,7 +57,7 @@ class StackSpraying(BaseRule):
     def track_context_thread(self, call: Call) -> None:
         """Track NtGetContextThread/NtQueryInformationThread to capture RSP/ESP."""
         if not call.target_tid or not call.target_seqid:
-            logger.info(f"StackSpraying: Skipping {call.method}: target_tid={call.target_tid}, target_seqid={call.target_seqid}, target_pid={call.target_pid}")
+            #logger.info(f"StackSpraying: Skipping {call.method}: target_tid={call.target_tid}, target_seqid={call.target_seqid}, target_pid={call.target_pid}")
             return
 
         rsp, esp = self._extract_rsp_esp(call)

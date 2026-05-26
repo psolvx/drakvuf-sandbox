@@ -42,7 +42,7 @@ def get_startup_method_and_argv(
 ) -> tuple[StartMethod, list[str]]:
     extension = target_path.rsplit(".", 1)[-1].lower()
     if extension == "dll":
-        return "createproc", ["rundll32", target_path]
+        return "createproc", ["rundll32", target_path + ",#1"]
     elif extension in ["exe", "bat"]:
         return preferred_method, [target_path]
     elif extension == "ps1":

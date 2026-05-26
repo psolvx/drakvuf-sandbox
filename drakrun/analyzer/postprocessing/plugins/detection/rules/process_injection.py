@@ -169,6 +169,18 @@ class GenericProcessInjection(BaseRule):
         if event.region_size == 0:
             return None
 
+        region = self._get_or_create_region(
+            event.target_pid,
+            event.target_seqid,
+            event.base_address,
+            event.region_size,
+            event.pid,
+            event.seqid,
+        )
+        region.protection = event.protection
+        region.written = True
+        region.write_events.append(event)
+
         # Check for symbol overwrites (DLL hooking)
         if event.symbols:
             for symbol in event.symbols:
