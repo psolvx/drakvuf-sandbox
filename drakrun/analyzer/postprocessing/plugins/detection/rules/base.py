@@ -33,13 +33,10 @@ def on(event_type: Type, condition: Optional[Condition] = None):
       @on(Call)
       def handle(call): ...
 
-      # Subscribe to specific method (indexed)
+      # Subscribe to specific method
       @on(Call, f.method == "NtSetValueKey")
 
-      # Subscribe to specific event action (indexed)
-      @on(MemoryEvent, f.action == MemoryAction.WRITE)
-
-      # Complex filtering (not indexed, uses expression)
+      # Complex filtering
       @on(RegistrySetEvent, f.target_object.icontains("\\Run"))
     """
 

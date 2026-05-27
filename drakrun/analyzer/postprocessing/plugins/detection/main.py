@@ -81,14 +81,14 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                            Path("/opt/sigma/rules-threat-hunting/windows/"),
                             Path("/opt/sigma-rules/rules/")
                         ]
-            rules_paths = []
+            #rules_paths = []
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
 
-            #logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
-            #logger.info(f"{results[0]}")
-            #logger.info(f"{results[0].query.to_nnf()}")
+            logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
+            logger.info(f"{results[0]}")
+            logger.info(f"{results[0].query.to_nnf()}")
 
             # Collect detailed statistics about unsupported rules
             unsupported_by_category = {}  # logsource -> count

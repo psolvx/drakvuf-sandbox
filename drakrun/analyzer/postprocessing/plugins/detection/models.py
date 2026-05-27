@@ -184,6 +184,8 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
     target_tid: Optional[int] = field(name="TargetTID", default=None)
     seqid: Optional[int] = field(name="SeqID", default=None)
     target_seqid: Optional[int] = field(name="TargetSeqID", default=None)
+    base_address: Optional[int] = field(name="BaseAddress", default=None)
+    region_size: Optional[int] = field(name="RegionSize", default=None)
     confidence: Confidence = Confidence.medium
     determination: Determination = Determination.interesting
     description: str = field(default="")
@@ -224,7 +226,10 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
         """
         caused_by = list(events)
 
-        # Auto-extract metadata from first event if not provided
+        # Auto-extract metadata from events if not provided
+        base_address = None
+        region_size = None
+
         if events:
             first = events[0]
             if pid is None:
@@ -238,6 +243,16 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
             if evtid is None:
                 evtid = first.evtid
 
+            # Extract base_address and region_size from events
+            for event in events:
+                if hasattr(event, 'base_address') and event.base_address:
+                    base_address = event.base_address
+                if hasattr(event, 'region_size') and event.region_size:
+                    if region_size is None:
+                        region_size = event.region_size
+                    else:
+                        region_size = max(region_size, event.region_size)
+
         return cls(
             evtid=evtid,
             timestamp=events[0].timestamp if events else "",
@@ -247,6 +262,8 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
             target_tid=events[0].target_tid if events else None,
             seqid=seqid,
             target_seqid=target_seqid,
+            base_address=base_address,
+            region_size=region_size,
             confidence=confidence,
             determination=determination,
             description=description,
@@ -518,37 +535,88 @@ def create_finding(
             event.target_process.findings.add((title, str(confidence)))
 
     # Check for existing findings on same memory region and supersede lower-confidence ones
-    # Find base_address and target_pid from any event that has them
-    base_addr = None
+    # Calculate range for new finding
+    new_base = None
+    new_end = None
     target_pid = None
-    for event in events:
-        if hasattr(event, 'base_address'):
-            base_addr = event.base_address
-        if hasattr(event, 'target_pid'):
-            target_pid = event.target_pid
-        if base_addr and target_pid:
-            break
 
-    if base_addr and target_pid:
-        # Find and supersede lower-confidence findings
+    for event in events:
+        if hasattr(event, 'base_address') and event.base_address:
+            if new_base is None:
+                new_base = event.base_address
+                new_end = event.base_address
+        if hasattr(event, 'region_size') and event.region_size and new_end is not None:
+            new_end = max(new_end, event.base_address + event.region_size)
+        if hasattr(event, 'target_pid') and event.target_pid:
+            target_pid = event.target_pid
+
+    # Default to single address if no region_size
+    if new_base is not None and new_end is None:
+        new_end = new_base + 1
+
+    if new_base is not None and new_end is not None and target_pid is not None:
+        # Check if new finding has EXECUTE action
+        new_has_exec = any(
+            hasattr(e, 'action') and e.action == MemoryAction.EXECUTE
+            for e in events
+        )
+
+        confidence_order = {'low': 0, 'medium': 1, 'high': 2}
+        new_confidence_level = confidence_order.get(str(confidence), 0)
+
+        # Find and supersede overlapping findings
         for existing_key, existing_definition in context.finding_definitions.items():
             for existing_instance in existing_definition.instances:
-                if (hasattr(existing_instance, 'target_pid') and
-                    existing_instance.target_pid == target_pid and
-                    hasattr(existing_instance, 'caused_by') and
-                    any(hasattr(e, 'base_address') and e.base_address == base_addr for e in existing_instance.caused_by)):
+                if not hasattr(existing_instance, 'target_pid') or existing_instance.target_pid != target_pid:
+                    continue
 
-                    # Check if new finding has higher confidence
-                    confidence_order = {'low': 0, 'medium': 1, 'high': 2}
-                    new_confidence_level = confidence_order.get(str(confidence), 0)
-                    existing_confidence_level = confidence_order.get(str(existing_instance.confidence), 0)
+                # Get existing finding's range
+                existing_base = getattr(existing_instance, 'base_address', None)
+                existing_size = getattr(existing_instance, 'region_size', None)
 
-                    if new_confidence_level > existing_confidence_level:
-                        setattr(existing_instance, 'superseded_by', instance)
-                        if instance.supersedes is None:
-                            setattr(instance, 'supersedes', [])
-                        instance.supersedes.append(existing_instance)
-                        logger.info(f"Superseding finding {existing_instance.evtid} (confidence={existing_instance.confidence}) with {instance.evtid} (confidence={confidence}) for region 0x{base_addr:x}")
+                if existing_base is None:
+                    continue
+
+                existing_end = existing_base + 1  # Default to single address
+                if existing_size:
+                    existing_end = existing_base + existing_size
+                # Also check caused_by events for range info
+                for e in getattr(existing_instance, 'caused_by', []):
+                    if hasattr(e, 'base_address') and e.base_address:
+                        e_end = e.base_address + 1
+                        if hasattr(e, 'region_size') and e.region_size:
+                            e_end = e.base_address + e.region_size
+                        existing_end = max(existing_end, e_end)
+
+                # Check for overlap
+                if not (new_base < existing_end and new_end > existing_base):
+                    continue
+
+                # Check if existing finding has EXECUTE
+                existing_has_exec = any(
+                    hasattr(e, 'action') and e.action == MemoryAction.EXECUTE
+                    for e in existing_instance.caused_by
+                )
+
+                # EXECUTE supersedes non-EXECUTE
+                should_supersede = False
+                if new_has_exec and not existing_has_exec:
+                    should_supersede = True
+                    reason = "has EXECUTE"
+                elif new_confidence_level > confidence_order.get(str(existing_instance.confidence), 0):
+                    should_supersede = True
+                    reason = f"higher confidence ({confidence} > {existing_instance.confidence})"
+
+                if should_supersede:
+                    setattr(existing_instance, 'superseded_by', instance)
+                    if instance.supersedes is None:
+                        setattr(instance, 'supersedes', [])
+                    instance.supersedes.append(existing_instance)
+                    logger.info(
+                        f"Superseding finding {existing_instance.evtid} (confidence={existing_instance.confidence}) "
+                        f"with {instance.evtid} (confidence={confidence}, {reason}) "
+                        f"for overlapping region [0x{new_base:x}, 0x{new_end:x})"
+                    )
 
     # Add instance to definition
     context.finding_definitions[key].add_instance(instance)

@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Any
 
 from intervaltree import IntervalTree
 
@@ -15,34 +15,33 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass
-class MemoryRegion:
-    """State of a memory region in a target process."""
-    source_pid: int
-    target_pid: int
-    base_address: int
-    end_address: int
-    protection: int = 0
-    allocated: bool = False
-    written: bool = False
-    alloc_event: Optional[MemoryEvent] = None
-    write_events: List[MemoryEvent] = field(default_factory=list)
-    protect_events: List[MemoryEvent] = field(default_factory=list)
+class ThreadContext:
+    addresses: List[int]
+    context_call: Call
+
+
+@dataclass
+class MemoryInterval:
+    """Base class for memory intervals with event tracking."""
+    events: List[MemoryEvent] = field(default_factory=list)
     source_seqid: Optional[int] = None
     target_seqid: Optional[int] = None
 
-    @property
-    def is_executable(self) -> bool:
-        """Check if current protection is executable."""
-        if self.protection == 0:
-            return True
-        base = self.protection & 0xFF
-        executable_protections = {0x10, 0x20, 0x40, 0x80}
-        return base in executable_protections
 
 @dataclass
-class ThreadContext:
-    addresses: List[int]  # list of potential execution addresses
-    context_call: Call  # most recent context modification
+class AllocInterval(MemoryInterval):
+    """Tracks memory allocations."""
+
+
+@dataclass
+class WriteInterval(MemoryInterval):
+    """Tracks memory writes."""
+
+
+@dataclass
+class ProtectInterval(MemoryInterval):
+    """Tracks memory protection changes."""
+    protection: int = 0
 
 
 # Global reference to the rule instance
@@ -55,24 +54,85 @@ class GenericProcessInjection(BaseRule):
 
     def __init__(self):
         super().__init__()
-        # {target_seqid: IntervalTree of (start, end, MemoryRegion)}
-        self.memory_regions: Dict[int, IntervalTree] = {}
+        # Separate trees per operation type: {target_seqid: IntervalTree}
+        self.alloc_regions: Dict[int, IntervalTree] = {}
+        self.write_regions: Dict[int, IntervalTree] = {}
+        self.protect_regions: Dict[int, IntervalTree] = {}
         # {target_tid: ThreadContext}
         self.thread_contexts: Dict[int, ThreadContext] = {}
         # Track reported injections: (source_seqid, target_seqid, exec_address)
         self.reported: Set[tuple[int, int, int]] = set()
-        # Track reported regions: (source_seqid, target_seqid, base_address)
-        self.reported_regions: Set[tuple[int, int, int]] = set()
+        # Track reported patterns: use tuple keys for different pattern types
+        self.reported_patterns: Set[tuple] = set()
         # Track window handles for tray window injection: {hwnd: Call}
         self.tray_windows: Dict[str, Call] = {}
         # Track reported window subclassing: (hwnd, new_proc)
         self.reported_windows: Set[tuple[str, int]] = set()
         # Track reported propagate: ("propagate", hwnd, data)
         self.reported_propagate: Set[tuple[str, str, int]] = set()
+        # Track reported symbol overwrites: {(target_seqid, dll_name, func_name)}
+        self.reported_symbols: Set[tuple] = set()
 
         # Set global reference for access by other rules
         global process_injection_rule
         process_injection_rule = self
+
+    def _get_tree(self, trees: Dict[int, IntervalTree], seqid: int) -> IntervalTree:
+        """Get or create an IntervalTree for the given seqid."""
+        if seqid not in trees:
+            trees[seqid] = IntervalTree()
+        return trees[seqid]
+
+    def _add_to_tree(self, trees: Dict[int, IntervalTree], seqid: int,
+                     base: int, end: int, interval: MemoryInterval) -> None:
+        """Add an interval to a tree, merging only with same-source intervals."""
+        tree = self._get_tree(trees, seqid)
+        overlapping = [iv for iv in tree.overlap(base, end)
+                       if iv.data.source_seqid == interval.source_seqid]
+
+        if overlapping:
+            # Merge with same-source intervals only
+            merged_start = min(base, min(iv.begin for iv in overlapping))
+            merged_end = max(end, max(iv.end for iv in overlapping))
+            all_events: List[MemoryEvent] = list(interval.events)
+
+            for iv in overlapping:
+                all_events.extend(iv.data.events)
+                tree.remove(iv)
+
+            interval.events = all_events
+            tree.addi(merged_start, merged_end, interval)
+        else:
+            tree.addi(base, end, interval)
+
+    def _find_in_tree(self, trees: Dict[int, IntervalTree],
+                      seqid: int, address: int) -> Optional[MemoryInterval]:
+        """Find an interval containing the given address."""
+        if seqid not in trees:
+            return None
+
+        tree = trees[seqid]
+        overlapping = tree.at(address)
+
+        if not overlapping:
+            return None
+
+        return overlapping.pop().data
+
+    def _get_memory_state(self, target_seqid: int, address: int) -> Dict[str, Any]:
+        """Query all trees and return combined memory state at an address."""
+        return {
+            'alloc': self._find_in_tree(self.alloc_regions, target_seqid, address),
+            'write': self._find_in_tree(self.write_regions, target_seqid, address),
+            'protect': self._find_in_tree(self.protect_regions, target_seqid, address),
+        }
+
+    def _get_protection(self, target_seqid: int, address: int) -> int:
+        """Get the protection for an address from protect tree only."""
+        protect = self._find_in_tree(self.protect_regions, target_seqid, address)
+        if protect and isinstance(protect, ProtectInterval):
+            return protect.protection
+        return 0
 
     def is_executable_protection(self, protection: int) -> bool:
         """Check if memory protection is executable.
@@ -94,67 +154,40 @@ class GenericProcessInjection(BaseRule):
         executable_protections = {0x10, 0x20, 0x40, 0x80}
         return base in executable_protections
 
-    def _find_region_for_address(self, address: int, target_seqid: int) -> Optional[MemoryRegion]:
-        """Find a memory region containing the given address.
-
-        Used by execute detection and window-based injection to check if
-        an address points to injected memory.
-        """
-        if target_seqid not in self.memory_regions:
-            return None
-
-        tree = self.memory_regions[target_seqid]
-        overlapping = tree.at(address)
-
-        if not overlapping:
-            return None
-
-        return overlapping.pop().data
-
-    def _get_or_create_region(self, target_pid: int, target_seqid: int, base_address: int, region_size: int, source_pid: int, source_seqid: int) -> MemoryRegion:
-        """Get existing MemoryRegion or create new one."""
-        if target_seqid not in self.memory_regions:
-            self.memory_regions[target_seqid] = IntervalTree()
-
-        tree = self.memory_regions[target_seqid]
-        overlapping = tree.overlap(base_address, base_address + region_size)
-
-        # Merge with existing regions or create new one
-        if overlapping:
-            # Return the first overlapping region (simplification - should handle merging properly)
-            return overlapping.pop().data
-        else:
-            # Create new region
-            region = MemoryRegion(
-                source_pid=source_pid,
-                target_pid=target_pid,
-                base_address=base_address,
-                end_address=base_address + region_size,
-                protection=0,
-                source_seqid=source_seqid,
-                target_seqid=target_seqid,
-            )
-            tree.addi(base_address, base_address + region_size, region)
-            return region
-
     @on(MemoryEvent, f.action == MemoryAction.ALLOCATE)
     def track_memory_allocate(self, event: MemoryEvent) -> None:
         """Track cross-process memory allocations."""
         if event.region_size == 0:
             return
 
-        region = self._get_or_create_region(
-            event.target_pid,
+        # Add to alloc tree
+        alloc_interval = AllocInterval(
+            events=[event],
+            source_seqid=event.seqid,
+            target_seqid=event.target_seqid,
+        )
+        self._add_to_tree(
+            self.alloc_regions,
             event.target_seqid,
             event.base_address,
-            event.region_size,
-            event.pid,
-            event.seqid
+            event.base_address + event.region_size,
+            alloc_interval
         )
 
-        region.allocated = True
-        region.protection = event.protection
-        region.alloc_event = event
+        # Also add to protect tree with the allocation's protection
+        protect_interval = ProtectInterval(
+            events=[event],
+            source_seqid=event.seqid,
+            target_seqid=event.target_seqid,
+            protection=event.protection,
+        )
+        self._add_to_tree(
+            self.protect_regions,
+            event.target_seqid,
+            event.base_address,
+            event.base_address + event.region_size,
+            protect_interval
+        )
 
         logger.debug(
             f"Tracked memory allocation: PID {event.pid} -> PID {event.target_pid} "
@@ -165,28 +198,53 @@ class GenericProcessInjection(BaseRule):
     @on(MemoryEvent, f.action == MemoryAction.WRITE)
     @on(MemoryEvent, f.action == MemoryAction.MAP)
     def track_memory_write(self, event: MemoryEvent) -> Optional[FindingInstance]:
-        """Track cross-process memory writes in IntervalTree and detect alloc+write."""
+        """Track cross-process memory writes and detect alloc+write.
+
+        MAP events are added to both write and protect trees but don't trigger findings.
+        """
         if event.region_size == 0:
             return None
 
-        region = self._get_or_create_region(
-            event.target_pid,
+        is_map = event.action == MemoryAction.MAP
+
+        # Add to write tree
+        write_interval = WriteInterval(
+            events=[event],
+            source_seqid=event.seqid,
+            target_seqid=event.target_seqid,
+        )
+        self._add_to_tree(
+            self.write_regions,
             event.target_seqid,
             event.base_address,
-            event.region_size,
-            event.pid,
-            event.seqid,
+            event.base_address + event.region_size,
+            write_interval
         )
-        region.protection = event.protection
-        region.written = True
-        region.write_events.append(event)
+
+        # MAP also adds to protect tree
+        if is_map:
+            protect_interval = ProtectInterval(
+                events=[event],
+                source_seqid=event.seqid,
+                target_seqid=event.target_seqid,
+                protection=event.protection,
+            )
+            self._add_to_tree(
+                self.protect_regions,
+                event.target_seqid,
+                event.base_address,
+                event.base_address + event.region_size,
+                protect_interval
+            )
+            logger.debug(f"Tracked MAP to both write and protect trees")
+            return None  # MAP doesn't trigger findings
 
         # Check for symbol overwrites (DLL hooking)
         if event.symbols:
             for symbol in event.symbols:
                 symbol_key = (event.target_seqid, symbol["dll_name"], symbol["func_name"])
-                if symbol_key not in self.reported_regions:
-                    self.reported_regions.add(symbol_key)
+                if symbol_key not in self.reported_symbols:
+                    self.reported_symbols.add(symbol_key)
 
                     source_proc = event.source_process
                     target_proc = event.target_process
@@ -198,231 +256,192 @@ class GenericProcessInjection(BaseRule):
                         event,
                         description="Memory write overwrites known DLL function - possible hooking or code injection",
                         instance_description=(
-                            f"Write at 0x{event.base_address:x} overwrites "
+                            f"Write at 0x{event.base_address:x} (size={event.region_size}) overwrites "
                             f"{symbol['dll_name']}!{symbol['func_name']} at 0x{symbol['address']:x} "
                             f"by {source_name} -> {target_name}"
                         ),
                         confidence=Confidence.high,
                     )
 
-        target_pid = event.target_pid
         target_seqid = event.target_seqid
 
-        # Check if this write overlaps with any allocated regions
-        if target_seqid in self.memory_regions:
-            tree = self.memory_regions[target_seqid]
-            overlapping = tree.overlap(
-                event.base_address,
-                event.base_address + event.region_size
-            )
+        # Check for alloc + write patterns
+        state = self._get_memory_state(target_seqid, event.base_address)
 
-            if overlapping:
-                for interval in overlapping:
-                    region = interval.data
+        if state['alloc']:
+            # Found an allocation covering this write address
+            alloc_interval = state['alloc']
+            # Use the allocation's base address for deduplication, not the write address
+            alloc_base = None
+            alloc_end = None
+            alloc_event = None
+            if alloc_interval.events:
+                alloc_event = alloc_interval.events[0]
+                alloc_base = getattr(alloc_event, 'base_address', None)
+                alloc_size = getattr(alloc_event, 'region_size', 0)
+                alloc_end = alloc_base + alloc_size if alloc_base and alloc_size else None
 
-                    # Only interested if this region was allocated
-                    if not region.allocated:
-                        continue
+            if alloc_base is None or alloc_end is None:
+                return None
 
-                    # Mark as written
-                    if not region.written:
-                        region.written = True
-                        region.write_events.append(event)
-                        logger.debug(f"Marked region as written: 0x{region.base_address:x} (protection=0x{region.protection:x})")
+            # Use allocation base for deduplication - groups all writes to same allocation
+            pattern_key = ("alloc_write", event.seqid, target_seqid, alloc_base)
+            if pattern_key in self.reported_patterns:
+                return None
 
-                    # Only create finding if region is executable
-                    if region.is_executable:
-                        region_key = (region.source_seqid, target_seqid, region.base_address)
-                        if region_key in self.reported_regions:
-                            logger.debug(f"Skipping duplicate alloc+write for region 0x{region.base_address:x}")
-                            continue
+            protection = self._get_protection(target_seqid, event.base_address)
 
-                        self.reported_regions.add(region_key)
+            # Only report if executable protection or unknown protection
+            if not (self.is_executable_protection(protection) or protection == 0):
+                return None
 
-                        # Build caused_by (MemoryEvents have their own caused_by)
-                        caused_by: List = []
-                        if region.alloc_event:
-                            caused_by.append(region.alloc_event)
-                        caused_by.append(event)
+            self.reported_patterns.add(pattern_key)
 
-                        source_proc = region.alloc_event.source_process if region.alloc_event else None
-                        target_proc = region.alloc_event.target_process if region.alloc_event else None
-                        source_name = source_proc.procname if source_proc else "unknown"
-                        target_name = target_proc.procname if target_proc else "unknown"
+            caused_by: List = []
+            if alloc_event:
+                caused_by.append(alloc_event)
 
-                        return create_finding(
-                            "Generic process injection",
-                            *caused_by,
-                            description="Process injection using memory allocation and write",
-                            instance_description=f"Executable memory allocated at 0x{region.base_address:x} (protection=0x{region.protection:x}), then written at 0x{event.base_address:x} by {source_name} -> {target_name}",
-                            confidence=Confidence.medium,
-                        )
-                    else:
-                        # Check if protection is unknown (0)
-                        if region.protection == 0:
-                            # Unknown protection - create low-confidence finding
-                            region_key = (region.source_seqid, target_seqid, region.base_address)
-                            if region_key in self.reported_regions:
-                                logger.debug(f"Skipping duplicate alloc+write for region 0x{region.base_address:x}")
-                                continue
+            # Get ALL write intervals that overlap with the allocation range
+            write_tree = self._get_tree(self.write_regions, target_seqid)
+            all_write_intervals = write_tree.overlap(alloc_base, alloc_end)
 
-                            self.reported_regions.add(region_key)
+            # Collect all write events from all overlapping write intervals with same source
+            all_write_events = []
+            for iv in all_write_intervals:
+                if iv.data.source_seqid == event.seqid:
+                    all_write_events.extend(iv.data.events)
 
-                            # Build caused_by (MemoryEvents have their own caused_by)
-                            caused_by: List = []
-                            if region.alloc_event:
-                                caused_by.append(region.alloc_event)
-                            caused_by.append(event)
+            caused_by.extend(all_write_events)
 
-                            source_proc = region.alloc_event.source_process if region.alloc_event else None
-                            target_proc = region.alloc_event.target_process if region.alloc_event else None
-                            source_name = source_proc.procname if source_proc else "unknown"
-                            target_name = target_proc.procname if target_proc else "unknown"
+            source_proc = event.source_process
+            target_proc = event.target_process
+            source_name = source_proc.procname if source_proc else "unknown"
+            target_name = target_proc.procname if target_proc else "unknown"
 
-                            return create_finding(
-                                "Generic process injection",
-                                *caused_by,
-                                description="Process injection using memory allocation and write",
-                                instance_description=f"Memory allocated at 0x{region.base_address:x} (protection=unknown), then written at 0x{event.base_address:x} by {source_name} -> {target_name}",
-                                confidence=Confidence.low,
-                            )
-                        else:
-                            logger.debug(f"Write to non-executable region: 0x{region.base_address:x} (protection=0x{region.protection:x})")
+            # Calculate total written size and count from all write events
+            write_sizes = [getattr(e, 'region_size', 0) for e in all_write_events if hasattr(e, 'region_size')]
+            total_written = sum(write_sizes)
+            write_count = len(all_write_events)
+
+            if self.is_executable_protection(protection):
+                # Executable protection - high confidence
+                return create_finding(
+                    "Generic process injection",
+                    *caused_by,
+                    description="Process injection using memory allocation and write",
+                    instance_description=f"Memory at 0x{alloc_base:x} allocated, then written {write_count} time(s) (total={total_written} bytes, protection=0x{protection:x}) by {source_name} -> {target_name}",
+                    confidence=Confidence.medium,
+                )
+            elif protection == 0:
+                # Unknown protection - low confidence
+                return create_finding(
+                    "Generic process injection",
+                    *caused_by,
+                    description="Process injection using memory allocation and write",
+                    instance_description=f"Memory at 0x{alloc_base:x} allocated, then written {write_count} time(s) (total={total_written} bytes, protection=unknown) by {source_name} -> {target_name}",
+                    confidence=Confidence.low,
+                )
 
         return None
 
     @on(MemoryEvent, f.action == MemoryAction.PROTECT)
     def track_protection_change(self, event: MemoryEvent) -> Optional[FindingInstance]:
         """Track protection changes and detect alloc+write+protect, alloc+protect, write+protect patterns."""
-        target_pid = event.target_pid
         target_seqid = event.target_seqid
+
+        # Add to protect tree
+        protect_interval = ProtectInterval(
+            events=[event],
+            source_seqid=event.seqid,
+            target_seqid=target_seqid,
+            protection=event.protection,
+        )
+        self._add_to_tree(
+            self.protect_regions,
+            target_seqid,
+            event.base_address,
+            event.base_address + event.region_size,
+            protect_interval
+        )
 
         # Only interested if protection changed to executable
         if not self.is_executable_protection(event.protection):
             return None
 
-        # Check if this protection change affects any regions
-        if target_seqid not in self.memory_regions:
-            self.memory_regions[target_seqid] = IntervalTree()
+        state = self._get_memory_state(target_seqid, event.base_address)
 
-        tree = self.memory_regions[target_seqid]
-        overlapping = tree.overlap(
-            event.base_address,
-            event.base_address + event.region_size
-        )
+        source_proc = event.source_process
+        target_proc = event.target_process
+        source_name = source_proc.procname if source_proc else "unknown"
+        target_name = target_proc.procname if target_proc else "unknown"
 
-        if overlapping:
-            # Region exists - update it
-            for interval in overlapping:
-                region = interval.data
+        # Detect alloc + write + protect (highest confidence)
+        if state['alloc'] and state['write']:
+            pattern_key = ("alloc_write_protect", event.seqid, target_seqid, event.base_address)
+            if pattern_key not in self.reported_patterns:
+                self.reported_patterns.add(pattern_key)
 
-                # Update region protection
-                old_protection = region.protection
-                region.protection = event.protection
-                region.protect_events.append(event)
+                caused_by: List = []
+                if state['alloc'].events:
+                    caused_by.append(state['alloc'].events[0])
+                caused_by.extend(state['write'].events)
+                caused_by.append(event)
 
-                # Detect alloc+write+protect (highest confidence)
-                if region.allocated and region.written:
-                    region_key = (region.source_seqid, target_seqid, region.base_address)
-                    protect_key = ("protect", region_key, event.base_address)
+                # Calculate region size from events
+                region_size = event.region_size
+                for e in state['write'].events:
+                    if hasattr(e, 'region_size'):
+                        region_size = max(region_size, e.region_size)
 
-                    if protect_key in self.reported_regions:
-                        continue
+                return create_finding(
+                    "Generic process injection",
+                    *caused_by,
+                    description="Process injection using memory allocation, write and protection change to executable",
+                    instance_description=f"Memory at 0x{event.base_address:x} (size={region_size}) allocated, written, then protection changed to executable (0x{event.protection:x}) by {source_name} -> {target_name}",
+                    confidence=Confidence.high,
+                )
 
-                    self.reported_regions.add(protect_key)
+        # Detect alloc + protect (no write) - low confidence
+        elif state['alloc'] and not state['write']:
+            pattern_key = ("alloc_protect", event.seqid, target_seqid, event.base_address)
+            if pattern_key not in self.reported_patterns:
+                self.reported_patterns.add(pattern_key)
 
-                    # Build caused_by (MemoryEvents have their own caused_by)
-                    caused_by: List = []
-                    if region.alloc_event:
-                        caused_by.append(region.alloc_event)
-                    caused_by.extend(region.write_events)
-                    caused_by.append(event)
+                caused_by: List = []
+                if state['alloc'].events:
+                    caused_by.append(state['alloc'].events[0])
+                caused_by.append(event)
 
-                    source_proc = region.alloc_event.source_process if region.alloc_event else None
-                    target_proc = region.alloc_event.target_process if region.alloc_event else None
-                    source_name = source_proc.procname if source_proc else "unknown"
-                    target_name = target_proc.procname if target_proc else "unknown"
+                return create_finding(
+                    "Generic process injection",
+                    *caused_by,
+                    description="Process injection using memory allocation and protection change",
+                    instance_description=f"Memory at 0x{event.base_address:x} (size={event.region_size}) allocated, protection changed to executable (0x{event.protection:x}) - no write detected by {source_name} -> {target_name}",
+                    confidence=Confidence.low,
+                )
 
-                    return create_finding(
-                        "Generic process injection",
-                        *caused_by,
-                        description="Process injection using memory allocation, write and protection change to executable",
-                        instance_description=f"Memory allocated at 0x{region.base_address:x} (protection=0x{old_protection:x}), written, then protection changed to executable (0x{event.protection:x}) by {source_name} -> {target_name}",
-                        confidence=Confidence.high,
-                    )
+        # Detect write + protect (no alloc) - low confidence
+        elif state['write'] and not state['alloc']:
+            pattern_key = ("write_protect", event.seqid, target_seqid, event.base_address)
+            if pattern_key not in self.reported_patterns:
+                self.reported_patterns.add(pattern_key)
 
-                # Detect alloc+protect (no write) - low confidence
-                elif region.allocated and not region.written:
-                    region_key = (region.source_seqid, target_seqid, region.base_address)
-                    protect_key = ("alloc_protect", region_key, event.base_address)
+                caused_by: List = list(state['write'].events)
+                caused_by.append(event)
 
-                    if protect_key in self.reported_regions:
-                        continue
+                # Calculate region size from events
+                region_size = event.region_size
+                for e in state['write'].events:
+                    if hasattr(e, 'region_size'):
+                        region_size = max(region_size, e.region_size)
 
-                    self.reported_regions.add(protect_key)
-
-                    # Build caused_by (MemoryEvents have their own caused_by)
-                    caused_by: List = []
-                    if region.alloc_event:
-                        caused_by.append(region.alloc_event)
-                    caused_by.append(event)
-
-                    source_proc = region.alloc_event.source_process if region.alloc_event else None
-                    target_proc = region.alloc_event.target_process if region.alloc_event else None
-                    source_name = source_proc.procname if source_proc else "unknown"
-                    target_name = target_proc.procname if target_proc else "unknown"
-
-                    return create_finding(
-                        "Generic process injection",
-                        *caused_by,
-                        description="Process injection using memory allocation and protection change",
-                        instance_description=f"Memory allocated at 0x{region.base_address:x}, protection changed to executable (0x{event.protection:x}) - no write detected by {source_name} -> {target_name}",
-                        confidence=Confidence.low,
-                    )
-
-                # Detect write+protect (no alloc) - low confidence
-                elif region.written and not region.allocated:
-                    region_key = (region.source_seqid, target_seqid, region.base_address)
-                    protect_key = ("write_protect", region_key, event.base_address)
-
-                    if protect_key in self.reported_regions:
-                        continue
-
-                    self.reported_regions.add(protect_key)
-
-                    # Build caused_by (MemoryEvents have their own caused_by)
-                    caused_by: List = region.write_events.copy()
-                    caused_by.append(event)
-
-                    # Get process names from write events
-                    source_proc = region.write_events[0].source_process if region.write_events else None
-                    target_proc = region.write_events[0].target_process if region.write_events else None
-                    source_name = source_proc.procname if source_proc else "unknown"
-                    target_name = target_proc.procname if target_proc else "unknown"
-
-                    return create_finding(
-                        "Generic process injection",
-                        *caused_by,
-                        description="Process injection using memory write and protection change",
-                        instance_description=f"Memory written, then protection changed to executable (0x{event.protection:x}) by {source_name} -> {target_name}",
-                        confidence=Confidence.low,
-                    )
-        else:
-            # No region exists yet - create one to track for potential future execute
-            # This handles protect+exec and protect+queue_apc patterns
-            region = MemoryRegion(
-                source_pid=event.pid,  # Use the actual source process PID
-                target_pid=target_pid,
-                base_address=event.base_address,
-                end_address=event.base_address + event.region_size,
-                protection=event.protection,
-                source_seqid=event.seqid,  # Use the actual source process seqid
-                target_seqid=target_seqid,
-            )
-            region.protect_events.append(event)
-            tree.addi(event.base_address, event.base_address + event.region_size, region)
-
-            logger.info(f"Created protection-only region at 0x{event.base_address:x} for future execute detection")
+                return create_finding(
+                    "Generic process injection",
+                    *caused_by,
+                    description="Process injection using memory write and protection change",
+                    instance_description=f"Memory at 0x{event.base_address:x} (size={region_size}) written, protection changed to executable (0x{event.protection:x}) by {source_name} -> {target_name}",
+                    confidence=Confidence.low,
+                )
 
         return None
 
@@ -474,7 +493,7 @@ class GenericProcessInjection(BaseRule):
             )
 
 
-    @on(Call, f.method == "NtResumeThread") 
+    @on(Call, f.method == "NtResumeThread")
     @on(Call, f.method == "NtAlertResumeThread")
     def emit_resume_executes(self, call: Call) -> List[MemoryEvent]:
         """If thread has pending context, emit memory execution events for each address."""
@@ -544,21 +563,28 @@ class GenericProcessInjection(BaseRule):
             return None
 
         # Check all target seqids for a region containing new_proc
-        for target_seqid in self.memory_regions.keys():
-            region = self._find_region_for_address(new_proc, target_seqid)
+        for target_seqid in self.write_regions.keys():
+            state = self._get_memory_state(target_seqid, new_proc)
 
-            if not region:
+            if not state['alloc'] and not state['write']:
                 continue
 
             self.reported_windows.add(finding_key)
+
+            # Get source seqid from whichever has events
+            source_seqid = None
+            if state['alloc'] and state['alloc'].source_seqid:
+                source_seqid = state['alloc'].source_seqid
+            elif state['write'] and state['write'].source_seqid:
+                source_seqid = state['write'].source_seqid
 
             # Emit EXECUTE event with seqid from the region
             return MemoryEvent.from_call(
                 call,
                 action=MemoryAction.EXECUTE,
                 base_address=new_proc,
-                seqid=region.source_seqid,
-                target_seqid=region.target_seqid,
+                seqid=source_seqid,
+                target_seqid=target_seqid,
                 caused_by=[self.tray_windows[hwnd], call],
             )
 
@@ -578,10 +604,10 @@ class GenericProcessInjection(BaseRule):
             return None
 
         # Check all target seqids for a region containing data address
-        for target_seqid in self.memory_regions.keys():
-            region = self._find_region_for_address(data, target_seqid)
+        for target_seqid in self.write_regions.keys():
+            state = self._get_memory_state(target_seqid, data)
 
-            if not region:
+            if not state['alloc'] and not state['write']:
                 continue
 
             self.reported_propagate.add(finding_key)
@@ -591,7 +617,7 @@ class GenericProcessInjection(BaseRule):
                 call,
                 action=MemoryAction.EXECUTE,
                 base_address=data,
-                target_seqid=region.target_seqid,
+                target_seqid=target_seqid,
                 caused_by=[call],
             )
 
@@ -602,90 +628,88 @@ class GenericProcessInjection(BaseRule):
         """Check if exec address is in allocated/written memory regions."""
         logger.info(f"execute method {exec_event.caused_by[0].method} at {hex(exec_event.base_address)}")
         target_seqid = exec_event.target_seqid
-        region = self._find_region_for_address(exec_event.base_address, target_seqid)
-        logger.info(f"region {region}")
-        if not region:
+        state = self._get_memory_state(target_seqid, exec_event.base_address)
+
+        logger.info(f"state alloc={bool(state['alloc'])} write={bool(state['write'])} protect={bool(state['protect'])}")
+
+        if not state['alloc'] and not state['write']:
             return None
+
+        # Get source info
+        if state['alloc'] and state['alloc'].source_seqid:
+            source_seqid = state['alloc'].source_seqid
+        elif state['write'] and state['write'].source_seqid:
+            source_seqid = state['write'].source_seqid
+        else:
+            source_seqid = None
 
         # Check if this execution was already reported
-        finding_key = (region.source_seqid, target_seqid, exec_event.base_address)
-        if finding_key in self.reported:
+        finding_key = (source_seqid, target_seqid, exec_event.base_address) if source_seqid else None
+        if finding_key and finding_key in self.reported:
             return None
-        self.reported.add(finding_key)
+        if finding_key:
+            self.reported.add(finding_key)
 
-        # Build caused_by - include MemoryEvents and Calls (will be flattened before serialization)
-        caused_by: List = list([exec_event])  # Include Calls from exec_event
-        if region.alloc_event:
-            caused_by.append(region.alloc_event)
-        caused_by.extend(region.write_events)
-        caused_by.extend(region.protect_events)
+        # Build caused_by
+        caused_by: List = [exec_event]
+        if state['alloc'] and state['alloc'].events:
+            caused_by.extend(state['alloc'].events)
+        if state['write'] and state['write'].events:
+            caused_by.extend(state['write'].events)
+        if state['protect'] and state['protect'].events:
+            caused_by.extend(state['protect'].events)
 
-        logger.info(f"classifying")
+        protection = self._get_protection(target_seqid, exec_event.base_address)
 
-        # Classify based on region state
-        if region.allocated and region.written:
-            # Alloc+write+exec (highest confidence)
-            source_proc = region.alloc_event.source_process
-            target_proc = region.alloc_event.target_process
-            source_name = source_proc.procname if source_proc else "unknown"
-            target_name = target_proc.procname if target_proc else "unknown"
+        logger.info(f"classifying: protection={protection}")
 
+        # Get process names
+        source_proc = None
+        target_proc = None
+
+        if state['alloc'] and state['alloc'].events:
+            source_proc = state['alloc'].events[0].source_process
+            target_proc = state['alloc'].events[0].target_process
+        elif state['write'] and state['write'].events:
+            source_proc = state['write'].events[0].source_process
+            target_proc = state['write'].events[0].target_process
+
+        source_name = source_proc.procname if source_proc else "unknown"
+        target_name = target_proc.procname if target_proc else "unknown"
+
+        # Get region size from events
+        region_size = 0
+        for e in caused_by:
+            if hasattr(e, 'region_size') and e.region_size:
+                region_size = max(region_size, e.region_size)
+
+        # Classify based on memory state (if we're executing, it's executable!)
+        if state['alloc'] and state['write']:
+            # Alloc + write + exec (highest confidence)
             return create_finding(
                 "Generic process injection",
                 *caused_by,
                 description="Process injection using memory allocation, write and execution",
-                instance_description=f"Memory allocated at 0x{region.base_address:x} (protection=0x{region.protection:x}), written, then executed at 0x{exec_event.base_address:x} by {source_name} -> {target_name}",
+                instance_description=f"Memory at 0x{exec_event.base_address:x} (size={region_size}, protection=0x{protection:x}) allocated, written, then executed by {source_name} -> {target_name}",
                 confidence=Confidence.high,
             )
-        elif region.written and not region.allocated:
-            # Write+protect+exec (high confidence - classic injection without explicit allocation)
-            source_proc = region.write_events[0].source_process if region.write_events else None
-            target_proc = region.write_events[0].target_process if region.write_events else None
-            source_name = source_proc.procname if source_proc else "unknown"
-            target_name = target_proc.procname if target_proc else "unknown"
-
+        elif state['write'] and not state['alloc']:
+            # Write/MAP + exec (no alloc) - this includes MAP+EXECUTE
             return create_finding(
                 "Generic process injection",
                 *caused_by,
-                description="Process injection using memory write, protection change and execution",
-                instance_description=f"Memory written at 0x{region.base_address:x}, protection changed to executable (0x{region.protection:x}), then executed at 0x{exec_event.base_address:x} by {source_name} -> {target_name}",
+                description="Process injection using memory write/map and execution",
+                instance_description=f"Memory at 0x{exec_event.base_address:x} (size={region_size}, protection=0x{protection:x}) written/mapped, then executed by {source_name} -> {target_name}",
                 confidence=Confidence.high,
             )
-        elif region.allocated:
-            # Alloc+exec (medium confidence)
-            source_proc = region.alloc_event.source_process
-            target_proc = region.alloc_event.target_process
-            source_name = source_proc.procname if source_proc else "unknown"
-            target_name = target_proc.procname if target_proc else "unknown"
-
+        elif state['alloc']:
+            # Alloc + exec (medium confidence)
             return create_finding(
                 "Generic process injection",
                 *caused_by,
                 description="Process injection using memory allocation and execution",
-                instance_description=f"Memory allocated at 0x{region.base_address:x} (protection=0x{region.protection:x}), then executed at 0x{exec_event.base_address:x} by {source_name} -> {target_name}",
+                instance_description=f"Memory at 0x{exec_event.base_address:x} (size={region_size}, protection=0x{protection:x}) allocated, then executed by {source_name} -> {target_name}",
                 confidence=Confidence.medium,
             )
 
-        # Check for protect+exec (no alloc/write) - low confidence
-        if region.protect_events and not region.allocated and not region.written:
-            source_proc = region.protect_events[0].source_process if region.protect_events else None
-            target_proc = region.protect_events[0].target_process if region.protect_events else None
-            source_name = source_proc.procname if source_proc else "unknown"
-            target_name = target_proc.procname if target_proc else "unknown"
-
-            return create_finding(
-                "Generic process injection",
-                *caused_by,
-                description="Process injection using protection change and execution",
-                instance_description=f"Memory protection changed, then executed at 0x{exec_event.base_address:x} by {source_name} -> {target_name}",
-                confidence=Confidence.low,
-            )
-
         return None
-
-"""
-TODO: svchost injecting into explorer during vhdx mounting, calling ntdll!RtlDispatchAPC
-{"Plugin": "syscall", "TimeStamp": "1777565961.939447", "PID": 2264, "PPID": 632, "TID": 5724, "UserId": 0, "ProcessName": "\\Device\\HarddiskVolume2\\Windows\\System32\\svchost.exe", "Method": "NtWriteVirtualMemory", "EventUID": "0x965f5", "Module": "nt", "vCPU": 1, "CR3": "0x2f91c002", "Syscall": 58, "NArgs": 5, "PreviousMode": "User", "FromModule": "\\Windows\\System32\\KernelBase.dll", "FromParentModule": null, "ReturnValue": "0x0", "Arguments": {"ProcessHandle": "0x328", "BaseAddress": "0x7df400500000", "Buffer": "0x206f64587d0", "BufferSize": "0xde6", "NumberOfBytesWritten": "0x4369b7f748"}, "Extra": {"ProcessHandle_PID": 4596, "*NumberOfBytesWritten": "0xde6"}}
-{"Plugin": "syscall", "TimeStamp": "1777565961.950070", "PID": 2264, "PPID": 632, "TID": 5724, "UserId": 0, "ProcessName": "\\Device\\HarddiskVolume2\\Windows\\System32\\svchost.exe", "Method": "NtQueueApcThreadEx2", "EventUID": "0x96702", "Module": "nt", "vCPU": 1, "CR3": "0x2f91c002", "Syscall": 359, "NArgs": 7, "PreviousMode": "User", "FromModule": "\\Windows\\System32\\KernelBase.dll", "FromParentModule": null, "ReturnValue": "0x0", "Arguments": {"ThreadHandle": "0x324", "ReserveHandle": "0x0", "ApcFlags": "0x0", "ApcRoutine": "0x7fffa974fb10", "ApcArgument1": "0x7fffa85489c0", "ApcArgument2": "0x7df400500000", "ApcArgument3": "0x0"}, "Extra": {"ThreadHandle_TID": 4732, "ThreadHandle_PID": 4596}} 
-0s\\?\STORAGE#Volume#{9cb80c0b-0b23-11f1-98a0-00163e24faec}#0000000000010000#{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}\\?\Volume{e875f864-0000-0000-0000-010000000000}\Documents2026NTFS{8E7BD593-6E6C-4C52-86A6-77175494DD8E}\MSVHDHBA\1&3030E83&0&01
-"""
