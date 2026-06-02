@@ -25,6 +25,161 @@ logger = logging.getLogger(__name__)
 setup_logging()
 
 
+def save_findings(definitions: list, analysis_dir):
+    """Save findings to separate files: sigma and Python rules.
+
+    Always creates empty files if no detections, to ensure API endpoints work.
+
+    Args:
+        definitions: List of FindingDefinition objects
+        analysis_dir: Path to analysis directory
+    """
+    import msgspec
+    from pathlib import Path
+    from collections import defaultdict
+
+    out_path = analysis_dir / "detections.json"
+    sigma_out_path = analysis_dir / "sigma_detections.json"
+    sigma_summary_path = analysis_dir / "sigma_detections_summary.json"
+    python_summary_path = analysis_dir / "detections_summary.json"
+
+    # Separate sigma from Python rules
+    sigma_definitions = []
+    python_definitions = []
+
+    for defn in definitions:
+        # Check if this is a sigma rule (has sigma-specific fields populated)
+        if defn.sigma_logsource or defn.sigma_detection or defn.drakvuf_event_type:
+            sigma_definitions.append(defn)
+        else:
+            python_definitions.append(defn)
+
+    total_instances = sum(len(defn.instances) for defn in definitions)
+    encoder = msgspec.json.Encoder()
+
+    # Save sigma detections (or empty array if none)
+    json_bytes = encoder.encode(sigma_definitions)
+    with open(sigma_out_path, "wb") as f:
+        f.write(json_bytes)
+
+    # Save Python detections (or empty array if none)
+    json_bytes = encoder.encode(python_definitions)
+    with open(out_path, "wb") as f:
+        f.write(json_bytes)
+
+    # Create and save sigma summary (or empty array if none)
+    sigma_groups = defaultdict(int)
+    for defn in sigma_definitions:
+        if not defn.instances:
+            continue
+
+        for instance in defn.instances:
+            # Collect unique source and target process names for this instance
+            source_procs = set()
+            target_procs = set()
+
+            for event in getattr(instance, 'caused_by', []):
+                if isinstance(event, Event):
+                    if hasattr(event, 'source_process') and event.source_process:
+                        if hasattr(event.source_process, 'procname'):
+                            source_procs.add(event.source_process.procname)
+                    if hasattr(event, 'target_process') and event.target_process:
+                        if hasattr(event.target_process, 'procname'):
+                            target_procs.add(event.target_process.procname)
+
+            key = (
+                defn.title,
+                tuple(sorted(list(source_procs))),
+                tuple(sorted(list(target_procs))),
+            )
+            sigma_groups[key] += 1
+
+    # Convert groups to summary list
+    sigma_summary = []
+    for (rule, src_procs, tgt_procs), count in sigma_groups.items():
+        sigma_summary.append({
+            "rule": rule,
+            "source_processes": list(src_procs),
+            "target_processes": list(tgt_procs),
+            "instances": count,
+        })
+
+    # Save sigma summary (or empty array if none)
+    summary_bytes = encoder.encode(sigma_summary)
+    with open(sigma_summary_path, "wb") as f:
+        f.write(summary_bytes)
+
+    # Create and save python summary (or empty array if none)
+    python_groups = defaultdict(int)
+    for defn in python_definitions:
+        if not defn.instances:
+            continue
+
+        for instance in defn.instances:
+            # Collect unique source and target process names and methods for this instance
+            source_procs = set()
+            target_procs = set()
+            methods = set()
+
+            for event in getattr(instance, 'caused_by', []):
+                if isinstance(event, Call):
+                    # Call objects have method field and process fields
+                    if hasattr(event, 'source_process') and event.source_process:
+                        if hasattr(event.source_process, 'procname'):
+                            source_procs.add(event.source_process.procname)
+                    if hasattr(event, 'target_process') and event.target_process:
+                        if hasattr(event.target_process, 'procname'):
+                            target_procs.add(event.target_process.procname)
+                    if hasattr(event, 'method') and event.method:
+                        methods.add(event.method)
+                elif isinstance(event, Event):
+                    # Event subclasses (RegistrySetEvent, ImageLoadEvent, etc.)
+                    # Use class name as method, extract process names
+                    methods.add(event.__class__.__name__)
+                    if hasattr(event, 'source_process') and event.source_process:
+                        if hasattr(event.source_process, 'procname'):
+                            source_procs.add(event.source_process.procname)
+                    if hasattr(event, 'target_process') and event.target_process:
+                        if hasattr(event.target_process, 'procname'):
+                            target_procs.add(event.target_process.procname)
+                    # Also walk nested caused_by for Call objects
+                    for nested in flatten_caused_by(event):
+                        if hasattr(nested, 'source_process') and nested.source_process:
+                            if hasattr(nested.source_process, 'procname'):
+                                source_procs.add(nested.source_process.procname)
+                        if hasattr(nested, 'target_process') and nested.target_process:
+                            if hasattr(nested.target_process, 'procname'):
+                                target_procs.add(nested.target_process.procname)
+                        if hasattr(nested, 'method') and nested.method:
+                            methods.add(nested.method)
+
+            key = (
+                defn.title,
+                tuple(sorted(list(source_procs))),
+                tuple(sorted(list(target_procs))),
+                tuple(sorted(list(methods))),
+            )
+            python_groups[key] += 1
+
+    # Convert groups to summary list
+    python_summary = []
+    for (rule, src_procs, tgt_procs, meths), count in python_groups.items():
+        python_summary.append({
+            "rule": rule,
+            "source_processes": list(src_procs),
+            "target_processes": list(tgt_procs),
+            "methods": list(meths),
+            "instances": count,
+        })
+
+    # Save python summary (or empty array if none)
+    summary_bytes = encoder.encode(python_summary)
+    with open(python_summary_path, "wb") as f:
+        f.write(summary_bytes)
+
+    logger.info(f"Detection complete. Sigma: {len(sigma_definitions)}, Python: {len(python_definitions)}, Total instances: {total_instances}")
+
+
 def flatten_caused_by(event: Event) -> list[Call]:
     """Recursively flatten caused_by to extract only Call objects."""
     calls = []
@@ -81,14 +236,14 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                            Path("/opt/sigma/rules-threat-hunting/windows/"),
                             Path("/opt/sigma-rules/rules/")
                         ]
-            #rules_paths = []
+            rules_paths = []
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
 
-            logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
-            logger.info(f"{results[0]}")
-            logger.info(f"{results[0].query.to_nnf()}")
+            #logger.info(f"Converted {len(results)}/{len(collection.rules)} sigma rules")
+            #logger.info(f"{results[0]}")
+            #logger.info(f"{results[0].query.to_nnf()}")
 
             # Collect detailed statistics about unsupported rules
             unsupported_by_category = {}  # logsource -> count
@@ -201,20 +356,8 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                 stats.print_stats(30)
                 logger.info(f"Profiling by total time:\n{stats_stream.getvalue()}")
 
-    out_path = analysis_dir / "detections.json"
-
-    # Get all definitions and calculate total instances
+    # Get all definitions
     definitions = list(context.finding_definitions.values())
-    total_instances = sum(len(defn.instances) for defn in definitions)
 
-    logger.info(f"definitions: {definitions}")
-    # Flatten caused_by lists to only Call objects before serialization
-    #definitions = prepare_definitions_for_serialization(definitions)
-
-    encoder = msgspec.json.Encoder()
-    json_bytes = encoder.encode(definitions)
-
-    with open(out_path, "wb") as f:
-        f.write(json_bytes)
-
-    logger.info(f"Detection complete. Rules: {len(definitions)}, Total instances: {total_instances}")
+    # Save findings to separate files
+    save_findings(definitions, analysis_dir)

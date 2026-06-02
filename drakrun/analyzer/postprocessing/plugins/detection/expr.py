@@ -24,7 +24,6 @@ logger = logging.getLogger()
 class Condition:
     """Base class for filter conditions."""
 
-    # -required attributes
     def __and__(self, other: Condition) -> AndCondition:
         return AndCondition(self, other)
 

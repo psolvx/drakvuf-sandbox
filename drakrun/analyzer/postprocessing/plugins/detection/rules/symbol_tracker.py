@@ -60,7 +60,7 @@ class DllInfo:
         return not (range_end <= self.dll_base or range_start >= self.dll_end)
 
 
-@rule
+#@rule
 class SymbolTracker(BaseRule):
     """Track DLL loaded events and provide symbol resolution for execution addresses."""
 

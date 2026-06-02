@@ -60,6 +60,7 @@ class DetectionEngine:
 
     def __init__(self, postprocess_context: PostprocessContext):
         context.process_tree = postprocess_context.process_tree
+        context.analysis_dir = postprocess_context.analysis_dir
 
         # Normalize Windows paths in process tree for sigma rule exclusions
         if postprocess_context.process_tree:

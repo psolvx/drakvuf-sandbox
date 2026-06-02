@@ -362,6 +362,39 @@ def detections(path: AnalysisRequestPath):
     )
 
 
+@api.get("/sample_execution/<task_uid>")
+def sample_execution(path: AnalysisRequestPath):
+    task_uid = path.task_uid
+    return send_analysis_file(
+        task_uid,
+        "sample_execution.json",
+        mimetype="application/json",
+        s3_config=config.s3,
+    )
+
+
+@api.get("/detections_summary/<task_uid>")
+def detections_summary(path: AnalysisRequestPath):
+    task_uid = path.task_uid
+    return send_analysis_file(
+        task_uid,
+        "detections_summary.json",
+        mimetype="application/json",
+        s3_config=config.s3,
+    )
+
+
+@api.get("/sigma_detections_summary/<task_uid>")
+def sigma_detections_summary(path: AnalysisRequestPath):
+    task_uid = path.task_uid
+    return send_analysis_file(
+        task_uid,
+        "sigma_detections_summary.json",
+        mimetype="application/json",
+        s3_config=config.s3,
+    )
+
+
 @api.get("/logs/<task_uid>")
 def list_logs(path: AnalysisRequestPath):
     task_uid = path.task_uid

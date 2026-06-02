@@ -26,24 +26,31 @@ class AtomBombing(BaseRule):
         # Track which atoms have been used to avoid duplicate findings
         self.reported_atoms: Set[str] = set()
 
+    def _extract_ushort_atom(self, value: int) -> str:
+        """Extract low 16 bits (USHORT) atom value."""
+        return value & 0xffff
+    
     @on(Call, (f.method == "NtAddAtom") | (f.method == "NtAddAtomEx"))
     def track_add_atom(self, call: Call) -> None:
         """Track NtAddAtom/NtAddAtomEx calls for atom bombing."""
-        # Extract arguments: Atom is the returned atom value
         args = call.args
 
-        atom_value = args.get("Atom", "")
+        # Atom is a pointer to USHORT, Extra.*Atom contains the actual value
+        atom_value = call.dereferenced.get("Atom", 0) 
         atom_name = args.get("AtomName", "")
 
         if not atom_value:
             return
 
-        self.atoms[atom_value] = {
+        # Extract only the USHORT (low 16 bits) value
+        atom_ushort = self._extract_ushort_atom(atom_value)
+
+        self.atoms[atom_ushort] = {
             'event': call,
             'atom_name': atom_name,
-            'atom_value': atom_value,
+            'atom_value': atom_ushort,
         }
-        logger.info(f"Tracked {call.method}: atom={atom_value}, atom_name={atom_name}")
+        logger.info(f"Tracked {call.method}: atom={atom_value} (ushort={atom_ushort}), atom_name={atom_name}")
 
     @on(Call, (f.method == "NtQueueApcThread") | (f.method == "NtQueueApcThreadEx") | (f.method == "NtQueueApcThreadEx2"))
     def correlate_apc_queue(self, call: Call) -> None:
@@ -51,34 +58,30 @@ class AtomBombing(BaseRule):
         # Extract APC arguments
         args = call.args
 
-        # Get all APC arguments
-        apc_arg1 = args.get("ApcArgument1", "")
-        apc_arg2 = args.get("ApcArgument2", "")
-        apc_arg3 = args.get("ApcArgument3", "")
-        apc_arg4 = args.get("ApcArgument4", "")
+        # Get all APC arguments and extract ushort values
+        apc_args = [
+            self._extract_ushort_atom(args.get("ApcArgument1", 0)),
+        ]
 
         # Check if any APC argument matches a tracked atom
         for atom_value, atom_info in self.atoms.items():
             # Check if atom value matches any APC argument
-            if atom_value in [apc_arg1, apc_arg2, apc_arg3, apc_arg4]:
+            if atom_value in apc_args:
                 # Avoid duplicate findings for same atom
                 if atom_value in self.reported_atoms:
                     continue
 
                 self.reported_atoms.add(atom_value)
 
-
                 # Create finding with both events
                 create_finding(
                     "Atom Bombing",
                     atom_info['event'], call,
                     description="Atom bombing technique using NtAddAtomEx and NtQueueApcThread",
-                    instance_description=f"Atom {atom_value} added via NtAddAtomEx, then used in NtQueueApcThread (ApcArgument1={apc_arg1}) targeting TID={call.target_tid}, PID={call.target_pid}",
+                    instance_description=f"Atom {atom_value} added via NtAddAtomEx, then used in NtQueueApcThread (ApcArgument1={apc_args[0]}) targeting TID={call.target_tid}, PID={call.target_pid}",
                     confidence=Confidence.high,
                     tags=['injection', 'atom_bombing', 'apc'],
                 )
 
                 logger.info(f"Correlated atom bombing: atom={atom_value} used in APC queueing to PID: {call.target_pid} TID: {call.target_tid}")
 
-                # Remove tracked atom after correlation
-                del self.atoms[atom_value]

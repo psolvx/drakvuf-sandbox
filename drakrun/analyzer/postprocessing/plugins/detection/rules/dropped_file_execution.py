@@ -13,7 +13,7 @@ from ..process_analysis import is_legitimate_file_execution
 logger = logging.getLogger(__name__)
 
 
-#@rule
+@rule
 class DroppedFileExecution(BaseRule):
     """Detect file execution/loading persistence: track file writes and correlate with execution."""
 

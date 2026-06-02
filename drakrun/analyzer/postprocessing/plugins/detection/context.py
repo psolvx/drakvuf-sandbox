@@ -5,6 +5,7 @@ from typing import Any, Set, Tuple, Dict, Optional
 from ...process_tree import ProcessTree, Process
 
 process_tree: ProcessTree = None
+analysis_dir = None
 
 # Global registry to store finding definitions keyed by (rule_id, title)
 finding_definitions: Dict[Tuple[Optional[str], str], Any] = {}
