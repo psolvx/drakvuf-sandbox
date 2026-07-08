@@ -119,12 +119,35 @@ class GenericProcessInjection(BaseRule):
 
         return overlapping.pop().data
 
+    def _find_any_in_range(self, trees: Dict[int, IntervalTree],
+                          seqid: int, start: int, end: int) -> Optional[MemoryInterval]:
+        """Find any interval overlapping the given range."""
+        if seqid not in trees:
+            return None
+
+        tree = trees[seqid]
+        overlapping = tree.overlap(start, end)
+
+        if not overlapping:
+            return None
+
+        # Return first matching interval
+        return overlapping.pop().data
+
     def _get_memory_state(self, target_seqid: int, address: int) -> Dict[str, Any]:
         """Query all trees and return combined memory state at an address."""
         return {
             'alloc': self._find_in_tree(self.alloc_regions, target_seqid, address),
             'write': self._find_in_tree(self.write_regions, target_seqid, address),
             'protect': self._find_in_tree(self.protect_regions, target_seqid, address),
+        }
+
+    def _get_memory_state_in_range(self, target_seqid: int, start: int, end: int) -> Dict[str, Any]:
+        """Query all trees and return combined memory state across a range."""
+        return {
+            'alloc': self._find_any_in_range(self.alloc_regions, target_seqid, start, end),
+            'write': self._find_any_in_range(self.write_regions, target_seqid, start, end),
+            'protect': self._find_any_in_range(self.protect_regions, target_seqid, start, end),
         }
 
     def _get_protection(self, target_seqid: int, address: int) -> int:
@@ -368,7 +391,19 @@ class GenericProcessInjection(BaseRule):
         if not self.is_executable_protection(event.protection):
             return None
 
+        # Get state at event address to find allocation
         state = self._get_memory_state(target_seqid, event.base_address)
+
+        # If we have an allocation, check for writes anywhere in the allocation range
+        alloc_base = event.base_address
+        alloc_end = event.base_address + event.region_size
+        if state['alloc'] and state['alloc'].events:
+            alloc_event = state['alloc'].events[0]
+            alloc_base = getattr(alloc_event, 'base_address', event.base_address)
+            alloc_size = getattr(alloc_event, 'region_size', event.region_size)
+            alloc_end = alloc_base + alloc_size
+            # Re-query state across entire allocation range to find writes anywhere
+            state = self._get_memory_state_in_range(target_seqid, alloc_base, alloc_end)
 
         source_proc = event.source_process
         target_proc = event.target_process
@@ -377,7 +412,7 @@ class GenericProcessInjection(BaseRule):
 
         # Detect alloc + write + protect (highest confidence)
         if state['alloc'] and state['write']:
-            pattern_key = ("alloc_write_protect", event.seqid, target_seqid, event.base_address)
+            pattern_key = ("alloc_write_protect", event.seqid, target_seqid, alloc_base)
             if pattern_key not in self.reported_patterns:
                 self.reported_patterns.add(pattern_key)
 
@@ -397,13 +432,13 @@ class GenericProcessInjection(BaseRule):
                     "Generic process injection",
                     *caused_by,
                     description="Process injection using memory allocation, write and protection change to executable",
-                    instance_description=f"Memory at 0x{event.base_address:x} (size={region_size}) allocated, written, then protection changed to executable (0x{event.protection:x}) by {source_name} -> {target_name}",
+                    instance_description=f"Memory at 0x{alloc_base:x} (size={region_size}) allocated, written, then protection changed to executable (0x{event.protection:x}) by {source_name} -> {target_name}",
                     confidence=Confidence.high,
                 )
 
         # Detect alloc + protect (no write) - low confidence
         elif state['alloc'] and not state['write']:
-            pattern_key = ("alloc_protect", event.seqid, target_seqid, event.base_address)
+            pattern_key = ("alloc_protect", event.seqid, target_seqid, alloc_base)
             if pattern_key not in self.reported_patterns:
                 self.reported_patterns.add(pattern_key)
 
@@ -416,13 +451,13 @@ class GenericProcessInjection(BaseRule):
                     "Generic process injection",
                     *caused_by,
                     description="Process injection using memory allocation and protection change",
-                    instance_description=f"Memory at 0x{event.base_address:x} (size={event.region_size}) allocated, protection changed to executable (0x{event.protection:x}) - no write detected by {source_name} -> {target_name}",
+                    instance_description=f"Memory at 0x{alloc_base:x} (size={event.region_size}) allocated, protection changed to executable (0x{event.protection:x}) - no write detected by {source_name} -> {target_name}",
                     confidence=Confidence.low,
                 )
 
         # Detect write + protect (no alloc) - low confidence
         elif state['write'] and not state['alloc']:
-            pattern_key = ("write_protect", event.seqid, target_seqid, event.base_address)
+            pattern_key = ("write_protect", event.seqid, target_seqid, alloc_base)
             if pattern_key not in self.reported_patterns:
                 self.reported_patterns.add(pattern_key)
 

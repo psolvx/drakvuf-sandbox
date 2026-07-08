@@ -246,7 +246,10 @@ class FindingInstance(Struct, kw_only=True, omit_defaults=True, dict=True):
             # Extract base_address and region_size from events
             for event in events:
                 if hasattr(event, 'base_address') and event.base_address:
-                    base_address = event.base_address
+                    if base_address is None:
+                        base_address = event.base_address
+                    else:
+                        base_address = min(base_address, event.base_address)
                 if hasattr(event, 'region_size') and event.region_size:
                     if region_size is None:
                         region_size = event.region_size

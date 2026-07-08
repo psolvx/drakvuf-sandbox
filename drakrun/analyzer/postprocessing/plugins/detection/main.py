@@ -57,19 +57,38 @@ def save_findings(definitions: list, analysis_dir):
     total_instances = sum(len(defn.instances) for defn in definitions)
     encoder = msgspec.json.Encoder()
 
+    # Filter out superseded instances from definitions
+    def filter_superseded(defns):
+        """Return new definitions with only non-superseded instances."""
+        filtered = []
+        for defn in defns:
+            # Create a new definition with only active instances
+            active_instances = [inst for inst in defn.instances
+                               if not (hasattr(inst, 'superseded_by') and inst.superseded_by is not None)]
+            if active_instances:
+                # Create a copy with filtered instances
+                import copy
+                filtered_defn = copy.copy(defn)
+                filtered_defn.instances = active_instances
+                filtered.append(filtered_defn)
+        return filtered
+
+    sigma_definitions_filtered = filter_superseded(sigma_definitions)
+    python_definitions_filtered = filter_superseded(python_definitions)
+
     # Save sigma detections (or empty array if none)
-    json_bytes = encoder.encode(sigma_definitions)
+    json_bytes = encoder.encode(sigma_definitions_filtered)
     with open(sigma_out_path, "wb") as f:
         f.write(json_bytes)
 
     # Save Python detections (or empty array if none)
-    json_bytes = encoder.encode(python_definitions)
+    json_bytes = encoder.encode(python_definitions_filtered)
     with open(out_path, "wb") as f:
         f.write(json_bytes)
 
     # Create and save sigma summary (or empty array if none)
     sigma_groups = defaultdict(int)
-    for defn in sigma_definitions:
+    for defn in sigma_definitions_filtered:
         if not defn.instances:
             continue
 
@@ -111,7 +130,7 @@ def save_findings(definitions: list, analysis_dir):
 
     # Create and save python summary (or empty array if none)
     python_groups = defaultdict(int)
-    for defn in python_definitions:
+    for defn in python_definitions_filtered:
         if not defn.instances:
             continue
 
@@ -122,36 +141,25 @@ def save_findings(definitions: list, analysis_dir):
             methods = set()
 
             for event in getattr(instance, 'caused_by', []):
-                if isinstance(event, Call):
-                    # Call objects have method field and process fields
-                    if hasattr(event, 'source_process') and event.source_process:
-                        if hasattr(event.source_process, 'procname'):
-                            source_procs.add(event.source_process.procname)
-                    if hasattr(event, 'target_process') and event.target_process:
-                        if hasattr(event.target_process, 'procname'):
-                            target_procs.add(event.target_process.procname)
-                    if hasattr(event, 'method') and event.method:
-                        methods.add(event.method)
-                elif isinstance(event, Event):
-                    # Event subclasses (RegistrySetEvent, ImageLoadEvent, etc.)
-                    # Use class name as method, extract process names
-                    methods.add(event.__class__.__name__)
-                    if hasattr(event, 'source_process') and event.source_process:
-                        if hasattr(event.source_process, 'procname'):
-                            source_procs.add(event.source_process.procname)
-                    if hasattr(event, 'target_process') and event.target_process:
-                        if hasattr(event.target_process, 'procname'):
-                            target_procs.add(event.target_process.procname)
-                    # Also walk nested caused_by for Call objects
-                    for nested in flatten_caused_by(event):
-                        if hasattr(nested, 'source_process') and nested.source_process:
-                            if hasattr(nested.source_process, 'procname'):
-                                source_procs.add(nested.source_process.procname)
-                        if hasattr(nested, 'target_process') and nested.target_process:
-                            if hasattr(nested.target_process, 'procname'):
-                                target_procs.add(nested.target_process.procname)
-                        if hasattr(nested, 'method') and nested.method:
-                            methods.add(nested.method)
+                # Get process names from top-level event
+                if hasattr(event, 'source_process') and event.source_process:
+                    if hasattr(event.source_process, 'procname'):
+                        source_procs.add(event.source_process.procname)
+                if hasattr(event, 'target_process') and event.target_process:
+                    if hasattr(event.target_process, 'procname'):
+                        target_procs.add(event.target_process.procname)
+
+                # Walk caused_by to get leaf events
+                leaf_events = flatten_caused_by(event)
+                if not leaf_events:
+                    # No caused_by - this event is a leaf
+                    leaf_events = [event]
+
+                for leaf in leaf_events:
+                    if isinstance(leaf, Call) and hasattr(leaf, 'method') and leaf.method:
+                        methods.add(leaf.method)
+                    elif isinstance(leaf, Event):
+                        methods.add(leaf.__class__.__name__)
 
             key = (
                 defn.title,
@@ -177,7 +185,10 @@ def save_findings(definitions: list, analysis_dir):
     with open(python_summary_path, "wb") as f:
         f.write(summary_bytes)
 
-    logger.info(f"Detection complete. Sigma: {len(sigma_definitions)}, Python: {len(python_definitions)}, Total instances: {total_instances}")
+    # Log active (non-superseded) counts
+    active_sigma = sum(len(defn.instances) for defn in sigma_definitions_filtered)
+    active_python = sum(len(defn.instances) for defn in python_definitions_filtered)
+    logger.info(f"Detection complete. Sigma: {active_sigma}, Python: {active_python}, Total active: {active_sigma + active_python}")
 
 
 def flatten_caused_by(event: Event) -> list[Call]:
@@ -236,7 +247,7 @@ def run_detections(postprocess_context: PostprocessContext) -> None:
                            Path("/opt/sigma/rules-threat-hunting/windows/"),
                             Path("/opt/sigma-rules/rules/")
                         ]
-            rules_paths = []
+            #rules_paths = []
             collection = SigmaCollection.load_ruleset(rules_paths)
 
             results: list[ConvertedRule] = backend.convert(collection)
